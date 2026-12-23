@@ -1,0 +1,1743 @@
+# Proxmox VE + ZFS Production Migration
+
+## Architecture Feasibility Assessment
+
+**Document:** 1 of 3
+**Revision:** 0.3
+**Date:** 23 December 2026
+**Status:** Draft for technical review
+**Decision status:** GO WITH CHANGES for continued assessment. NO-GO for production migration.
+**Scope:** Architecture feasibility, technical requirements, operational impact, risks and validation criteria.
+
+---
+
+## Revision history
+
+| Revision | Date | Changes |
+| --- | --- | --- |
+| 0.1 | Previous | Initial architecture assessment. |
+| 0.2 | Previous | Architecture alternatives, storage comparison, capability mapping, workload assessment, migration analysis and weighted evaluation. |
+| 0.3 | 23 Dec 2026 | Consolidated technical fact-check updates. Added explicit hard-requirement gates, expanded HA and QDevice failure analysis, clarified ZFS replication-backed HA, added memory and RAIDZ expansion qualifications, workload-specific availability and backup requirements, monitoring, recovery, rollback and UAT criteria. Corrected Proxmox release terminology and reference handling. |
+
+## 1. Executive summary
+
+This assessment evaluates whether Proxmox VE with ZFS provides sufficient technical, operational and financial benefits to justify migration from the current infrastructure.
+
+The assessment considers six architecture alternatives:
+
+- **A:** Single-node Proxmox VE with local ZFS.
+
+- **B:** Two-node Proxmox VE cluster with local ZFS and QDevice.
+
+- **C:** Three or more Proxmox VE nodes with local ZFS.
+
+- **D:** Proxmox VE with shared SAN or NAS storage.
+
+- **E:** Proxmox VE with Ceph.
+
+- **F:** Multiple independent Proxmox clusters.
+
+The central architectural distinction is that ZFS, Proxmox HA, storage replication and application-level high availability solve different problems.
+
+ZFS provides local storage integrity, checksumming, scrubbing, snapshots, clones and storage-level replication. It does not independently provide uninterrupted service after a host failure.
+
+Proxmox HA can restart protected virtual machines after a node failure. It does not guarantee zero data loss, uninterrupted application sessions or application-level consistency.
+
+Application-level replication remains the appropriate mechanism for workloads that require application-controlled failover and data consistency, particularly databases.
+
+The provisional technical direction is:
+
+1. Evaluate local ZFS mirrors as the default storage layout for VM workloads.
+
+2. Keep independent backups outside the Proxmox storage failure domain.
+
+3. Use ZFS replication and Proxmox HA only where their recovery characteristics satisfy the workload's agreed RPO and RTO.
+
+4. Retain application-level replication for services that require it.
+
+5. Evaluate shared storage and Ceph only where their availability and data-loss characteristics justify their additional cost and operational complexity.
+
+This is a provisional direction, not an approved target architecture.
+
+**Current decision:**
+
+- GO WITH CHANGES for continued feasibility assessment.
+
+- NO-GO for production migration.
+
+- No production hardware, storage, network, workload or service-level assumptions are accepted by this document.
+
+- Production migration requires completed requirements, measured UAT evidence, an approved architecture and a separate migration authorization.
+
+## 2. Scope and assessment boundaries
+
+### 2.1 Objectives
+
+The assessment must determine:
+
+- What ZFS provides compared with the current storage implementation.
+
+- Which capabilities are already provided by the guest OS or application.
+
+- Whether ZFS reduces operational effort or introduces additional operational requirements.
+
+- Whether Proxmox HA and storage replication meet workload availability requirements.
+
+- Whether the proposed architecture can meet agreed RPO, RTO, latency and throughput targets.
+
+- What hardware, networking, licensing, backup and operational changes are required.
+
+- Whether migration can be completed with an acceptable outage and rollback path.
+
+### 2.2 Infrastructure layers
+
+Capabilities must be assessed at the layer that actually provides them.
+
+| Layer | Examples | Primary responsibility |
+| --- | --- | --- |
+| Physical | Disks, controllers, NICs, UPS, redundant power | Hardware availability and fault tolerance |
+| Filesystem | ZFS, checksums, scrubs, snapshots, compression | Storage integrity and local storage management |
+| Hypervisor OS | Proxmox VE, QEMU, LXC, HA, migration | VM lifecycle, host recovery and orchestration |
+| Guest OS | Linux, Windows, filesystems, services | Guest-level availability and consistency |
+| Application | MongoDB, GitLab, web applications | Application consistency, replication and failover |
+
+A feature must not be attributed to ZFS if another layer already provides it.
+
+### 2.3 Included workloads
+
+The assessment considers these workload categories:
+
+- MongoDB.
+
+- GitLab.
+
+- Frontend and backend applications.
+
+- Other stateful and stateless virtual machines.
+
+- Linux containers where applicable.
+
+- Supporting infrastructure services.
+
+The exact production inventory, topology and criticality of each workload remain UNKNOWN until confirmed.
+
+### 2.4 Exclusions
+
+This document does not:
+
+- Authorize production changes.
+
+- Define final production hardware procurement.
+
+- Approve a specific cluster topology.
+
+- Establish final RPO, RTO or performance targets.
+
+- Replace application-specific backup and recovery procedures.
+
+- Authorize an upgrade from an existing Proxmox release.
+
+- Treat UAT results as proof of production readiness.
+
+Detailed execution commands and operational procedures belong in the separate implementation and runbook documentation.
+
+## 3. Current-state architecture
+
+The current production environment must be documented before any architecture can be selected.
+
+The following information remains UNKNOWN and must not be inferred.
+
+| Area | Required information | Current status |
+| --- | --- | --- |
+| Hypervisor | Product, release and configuration | UNKNOWN |
+| Storage | Current backend, layout and usable capacity | UNKNOWN |
+| Compute | CPU models, sockets, cores and RAM | UNKNOWN |
+| Physical storage | Disk models, count, interface and endurance | UNKNOWN |
+| Controllers | HBA, RAID controller or direct-attached disks | UNKNOWN |
+| Network | NICs, speeds, VLANs, routing and redundancy | UNKNOWN |
+| Cluster | Node count, membership and failure domains | UNKNOWN |
+| Backup | Product, location, retention and restore evidence | UNKNOWN |
+| MongoDB | Standalone, replica set or sharded topology | UNKNOWN |
+| GitLab | Edition, version, topology and storage configuration | UNKNOWN |
+| Applications | VM and container inventory, state and dependencies | UNKNOWN |
+| Availability | Current downtime and data-loss requirements | UNKNOWN |
+| Recovery | Existing RPO, RTO and restore test results | UNKNOWN |
+| Licensing | Current support and subscription requirements | UNKNOWN |
+
+### 3.1 Required discovery evidence
+
+Before architecture selection, collect:
+
+- Hypervisor version and package inventory.
+
+- Complete VM and container inventory.
+
+- Storage configuration and capacity.
+
+- Physical disk identifiers, models and health.
+
+- CPU and memory utilization.
+
+- Network topology and measured latency.
+
+- Backup schedules, retention and restore history.
+
+- Application dependency maps.
+
+- Current service availability and incident history.
+
+- Current maintenance and recovery procedures.
+
+For a Proxmox environment, record at minimum:
+
+```
+pveversion -v
+pvecm status
+pvesm status
+lsblk
+qm list
+pct list
+```
+
+For ZFS environments, also record:
+
+```
+zfs version
+zpool status -v
+zpool list
+zfs list
+```
+
+The output must be retained as assessment evidence.
+
+## 4. Proposed technical baseline
+
+### 4.1 Proxmox VE release
+
+The assessment uses Proxmox VE 9.3 as its technical reference baseline.
+
+PVE 9.3 is a stable release with point updates. It should not be described as a rolling release.
+
+The release baseline includes:
+
+- Debian 13.8.
+
+- Linux kernel 7.0 as the default kernel.
+
+- Linux kernel 7.3 as an opt-in kernel.
+
+- QEMU 11.1.
+
+- LXC 7.0.
+
+- OpenZFS 2.4.
+
+- Ceph Tentacle 20.2.5 as the stable Ceph release in this baseline.
+
+These are release-level reference versions, not a declaration that every package revision is suitable for production.
+
+Before deployment or UAT, record the exact installed versions with `pveversion -v` and `zfs version`. Production nodes must use the current supported package set and security updates.
+
+PVE 8 reached end of support in August 2026. An environment still running PVE 8 requires a separately planned upgrade assessment. Do not combine a hypervisor major-version upgrade and a storage migration into one unvalidated change.
+
+Kernel and driver compatibility must be checked against the actual hardware, particularly NICs, HBAs and storage controllers.
+
+### 4.2 ZFS baseline
+
+The assessment assumes:
+
+- Direct disk visibility to ZFS.
+
+- No hardware RAID abstraction underneath a ZFS pool.
+
+- Stable disk identifiers.
+
+- Appropriate redundancy for the workload.
+
+- Regular scrubs and monitored pool health.
+
+- Documented pool and dataset properties.
+
+- Independent backups.
+
+- Tested replacement and recovery procedures.
+
+Use an HBA in IT mode or genuine disk pass-through where required by the controller. ZFS on top of hardware RAID is not a supported design.
+
+### 4.3 Hardware recommendations
+
+| Component | Requirement or recommendation |
+| --- | --- |
+| Disk controller | HBA or direct disk access |
+| Memory | ECC strongly recommended for production |
+| SSDs | Enterprise SSDs with power-loss protection preferred |
+| Disk endurance | Must match write workload and expected lifetime |
+| Network | Redundant multi-gigabit connectivity where required |
+| Power | UPS and controlled shutdown |
+| Management | Independent BMC or out-of-band access |
+| Disk identity | Stable /dev/disk/by-id identifiers |
+| Hardware lifecycle | Documented firmware, spare and replacement availability |
+
+The ZFS minimum memory figure is not a production sizing target. Proxmox documents 8 GB as a minimum starting point for ZFS, not a sufficient allocation for a production hypervisor running multiple VMs.
+
+Memory must be sized for the host, guest workload, ZFS ARC and operational headroom.
+
+## 5. Architecture alternatives
+
+### 5.1 Alternative A: Single-node Proxmox VE with local ZFS
+
+**Description**
+
+One Proxmox node with local ZFS storage. VM disks reside on local ZFS datasets or zvols.
+
+**Benefits**
+
+- Simple architecture.
+
+- ZFS checksumming and scrubbing.
+
+- Local snapshots and clones.
+
+- Compression.
+
+- Mirror-based disk redundancy.
+
+- No cluster quorum dependency.
+
+- Lower network and operational complexity.
+
+- No shared-storage infrastructure requirement.
+
+**Limitations**
+
+- No host-level HA.
+
+- Host failure stops all workloads.
+
+- Recovery requires hardware repair, replacement or restore.
+
+- No automatic VM restart on another host.
+
+- Local snapshots do not protect against host or pool loss.
+
+**Suitable when**
+
+- A single host is acceptable.
+
+- Workloads can tolerate host recovery downtime.
+
+- Independent backups provide the required recovery capability.
+
+- The operational cost of clustering is not justified.
+
+**Assessment**
+
+A reasonable baseline where host-level availability is not a hard requirement.
+
+### 5.2 Alternative B: Two-node Proxmox VE cluster with local ZFS and QDevice
+
+**Description**
+
+Two Proxmox nodes, each with local ZFS storage, plus an independent QDevice providing an additional vote.
+
+VM storage can be replicated between the two nodes using Proxmox storage replication.
+
+**Benefits**
+
+- Cluster management.
+
+- Quorum support for an even-sized cluster.
+
+- Local ZFS on each node.
+
+- Replication-assisted VM recovery.
+
+- Potential Proxmox HA for eligible replicated guests.
+
+- Lower node count than a three-node design.
+
+**Limitations**
+
+- QDevice adds a vote, not compute capacity or storage redundancy.
+
+- QDevice does not replace a third Proxmox node.
+
+- Two physical nodes still represent a limited failure domain.
+
+- Local ZFS replication is asynchronous.
+
+- Writes since the last successful replication can be lost.
+
+- The surviving node must have sufficient resources to run protected workloads.
+
+- Simultaneous loss of a cluster node and QDevice connectivity can remove quorum from the surviving node.
+
+A QDevice must run on independent infrastructure with independent power and network failure characteristics. It must not be hosted on either cluster node.
+
+The QDevice service uses TCP port 5403.
+
+A QDevice failure alone does not necessarily stop a healthy two-node cluster. However, if one node fails while the surviving node also loses QDevice connectivity, the surviving node may lose quorum. This combined failure must be explicitly tested.
+
+QDevice configuration changes must follow the documented Proxmox procedure. Remove the QDevice before adding or removing cluster nodes where required by the documented process.
+
+The emergency quorum override `pvecm expected 1` is a recovery action, not a normal operating mode. It requires a documented procedure and strict prevention of split-brain operation.
+
+**HA qualification**
+
+Proxmox documentation describes three cluster nodes and shared storage as the standard HA prerequisites. Proxmox also supports HA configurations using local ZFS replication.
+
+These are different designs:
+
+- Shared-storage HA can restart a guest on another node using storage accessible to that node.
+
+- Replication-backed HA depends on a valid replica at the target node and accepts the asynchronous replication loss window.
+
+The latter must be designed and tested against the workload's RPO. It must not be represented as synchronous or zero-loss failover.
+
+**Assessment**
+
+Potentially viable for selected workloads when the replication loss window is explicitly accepted and the failure scenarios are proven. It is not equivalent to a three-node shared-storage design.
+
+### 5.3 Alternative C: Three or more Proxmox VE nodes with local ZFS
+
+**Description**
+
+Three or more cluster nodes. Each node has local ZFS storage. VM storage can be replicated between nodes, or shared storage can be introduced separately.
+
+**Benefits**
+
+- More cluster voting members.
+
+- Better node failure tolerance than a two-node topology.
+
+- More placement options.
+
+- More capacity for maintenance and recovery.
+
+- Local ZFS benefits on each node.
+
+- More options for separating application replicas.
+
+**Limitations**
+
+- Higher hardware cost.
+
+- More storage capacity required for replicas.
+
+- More network and operational complexity.
+
+- Replication remains asynchronous.
+
+- Replication and HA do not automatically provide zero data loss.
+
+- Capacity must be sufficient after losing a node.
+
+- Application anti-affinity can make placement impossible if the number of required independent replicas exceeds the available hosts.
+
+A QDevice is generally not recommended for an odd-sized cluster.
+
+**Assessment**
+
+A stronger local-storage cluster architecture when node-level redundancy and operational flexibility justify the cost. It still requires workload-specific recovery and data-loss decisions.
+
+### 5.4 Alternative D: Proxmox VE with shared SAN or NAS storage
+
+**Description**
+
+Proxmox nodes access shared storage through a supported storage protocol and architecture.
+
+**Benefits**
+
+- Shared access to VM storage.
+
+- Storage is not tied to one compute node.
+
+- Supports conventional shared-storage HA designs.
+
+- Can simplify VM recovery and migration.
+
+- Storage redundancy can be managed independently of compute nodes.
+
+**Limitations**
+
+- Shared storage becomes a critical infrastructure dependency.
+
+- Storage controllers, network paths and array availability require their own redundancy.
+
+- Network latency and throughput affect VM performance.
+
+- Vendor support and maintenance costs may be significant.
+
+- A shared array is not automatically a backup.
+
+- Storage snapshots do not automatically provide application consistency.
+
+**Assessment**
+
+Appropriate when shared-storage HA, centralized storage management or existing SAN/NAS infrastructure provides a clear benefit.
+
+### 5.5 Alternative E: Proxmox VE with Ceph
+
+**Description**
+
+A distributed storage architecture using Ceph across Proxmox nodes.
+
+**Benefits**
+
+- Distributed storage.
+
+- Replicated data across storage nodes.
+
+- No single external SAN dependency.
+
+- Supports shared storage for VM workloads.
+
+- Can provide storage-level availability across node failures when correctly sized.
+
+**Limitations**
+
+- Higher operational complexity.
+
+- Requires appropriate node and disk counts.
+
+- Requires dedicated, high-throughput networking.
+
+- Consumes CPU, RAM and disk capacity.
+
+- Recovery and rebalancing can affect performance.
+
+- Requires Ceph-specific monitoring and operational knowledge.
+
+A production Ceph design should use at least three nodes. It also requires careful sizing of OSDs, monitors, network capacity and failure domains.
+
+A 10 GbE or faster dedicated storage network is a practical baseline for serious evaluation, subject to workload and topology testing.
+
+Ceph must be evaluated as a separate storage architecture, not as a minor extension of local ZFS.
+
+**Assessment**
+
+Potentially suitable when distributed shared storage is a requirement and the infrastructure can support Ceph's operational and hardware requirements.
+
+### 5.6 Alternative F: Multiple independent Proxmox clusters
+
+**Description**
+
+Several Proxmox clusters operate as separate failure domains.
+
+**Benefits**
+
+- Failure isolation.
+
+- Separate maintenance windows.
+
+- Workload and environment separation.
+
+- Independent capacity and storage decisions.
+
+- Reduced blast radius for some cluster-level incidents.
+
+**Limitations**
+
+- More administration.
+
+- No cluster-wide quorum.
+
+- No native cross-cluster HA.
+
+- Storage replication does not automatically span clusters.
+
+- Cross-cluster migration has compatibility and network requirements.
+
+- Site recovery requires a separate backup and restore design.
+
+Proxmox Datacenter Manager can provide multi-cluster management capabilities. Its cross-cluster migration capabilities must be checked against the exact release and treated separately from HA.
+
+**Assessment**
+
+Useful where operational isolation, security boundaries or separate sites justify multiple clusters.
+
+## 6. Storage technology comparison
+
+| Capability | ZFS local | Shared SAN/NAS | Ceph |
+| --- | --- | --- | --- |
+| Checksumming | Yes | Depends on platform | Yes, at the relevant storage layer |
+| Scrubbing | Yes | Depends on platform | Yes |
+| Local snapshots | Yes | Depends on platform | Supported through its integration |
+| Clones | Yes | Depends on platform | Supported through its integration |
+| Compression | Yes | Depends on platform | Supported |
+| Local disk redundancy | Mirrors or RAIDZ | Array-dependent | Distributed redundancy |
+| Shared VM storage | No, not by itself | Yes | Yes |
+| Node failure recovery | Replication or restore | Shared storage plus HA | Distributed storage plus HA |
+| Synchronous distributed writes | No | Depends on array | Depends on Ceph configuration |
+| Operational complexity | Low to medium | Medium | High |
+| Network dependency | Replication and cluster traffic | High | High |
+
+### 6.1 ZFS layout selection
+
+For VM workloads, mirrors are the preferred starting point where IOPS and latency matter.
+
+A mirror provides:
+
+- Read access from multiple devices.
+
+- Better random I/O characteristics than a typical RAIDZ layout.
+
+- Straightforward disk replacement.
+
+- Predictable expansion by adding mirror vdevs.
+
+RAIDZ can provide better usable capacity for bulk data, but its performance characteristics differ. The common rule that RAIDZ behaves like a single disk for IOPS is a workload-dependent approximation, not a universal performance guarantee.
+
+RAIDZ1 should be assessed carefully for large disks and long resilver periods. The impact of another disk failure during recovery must be considered.
+
+### 6.2 RAIDZ expansion
+
+OpenZFS 2.4 supports RAIDZ expansion through `zpool attach`, subject to feature support and compatibility.
+
+Important qualifications:
+
+- The `raidz_expansion` feature flag is relevant.
+
+- Enabling a feature can affect compatibility with older ZFS implementations.
+
+- Expansion reads and rewrites allocated data across the wider RAIDZ group.
+
+- Existing blocks retain their original data and parity layout.
+
+- New blocks use the expanded width.
+
+- Fault tolerance does not increase simply because a RAIDZ vdev was expanded.
+
+- Expansion can take a long time and consume significant I/O.
+
+- Expansion performance must be measured under representative workloads.
+
+Adding a new top-level vdev is not equivalent to expanding an existing RAIDZ vdev. A top-level vdev failure can result in loss of the entire pool.
+
+RAIDZ expansion is therefore a capacity-management option, not a substitute for initial layout planning.
+
+### 6.3 ZFS properties
+
+The following properties are candidates for testing and documentation, not universal settings for every workload:
+
+| Property | Initial position | Qualification |
+| --- | --- | --- |
+| ashift | 12 for common 4K-sector devices | Confirm physical device characteristics |
+| compression | lz4 as a baseline | Benchmark CPU and storage impact |
+| atime | off where appropriate | Confirm application requirements |
+| recordsize | Workload-dependent | Relevant to filesystem datasets |
+| volblocksize | Workload-dependent | Set at zvol creation; test guest I/O pattern |
+| sync | Keep safe default | Do not disable to hide latency |
+| dedup | Do not enable by default | Requires substantial memory and careful testing |
+| SLOG | Only when synchronous-write workload benefits | Requires appropriate latency and power-loss protection |
+| L2ARC | Only after ARC analysis | Uses memory and device resources |
+| Special vdev | Avoid unless specifically designed | Loss can cause pool loss if not redundant |
+
+For Proxmox VM storage, the selected `volblocksize` must be tested with actual guest I/O patterns. Do not copy an old example value without benchmarking and checking the current Proxmox implementation.
+
+### 6.4 SLOG sizing
+
+A separate log device can improve synchronous-write latency where the workload and device characteristics justify it.
+
+SLOG sizing must be based on:
+
+- Synchronous-write throughput.
+
+- Expected transaction-group and log behavior.
+
+- Workload latency requirements.
+
+- Device endurance.
+
+- Power-loss protection.
+
+- Actual measurement.
+
+A fixed SLOG size or a universal RAM-based sizing rule should not be treated as a production requirement. Larger devices do not automatically improve performance.
+
+### 6.5 Capacity planning
+
+Pool capacity must include:
+
+- VM disk allocation.
+
+- Snapshot growth.
+
+- Replication snapshots and retention.
+
+- Expected write amplification.
+
+- Resilver and maintenance headroom.
+
+- Growth during the planning period.
+
+A practical planning threshold is to begin capacity review before a pool approaches 80% utilization. This is a planning policy, not a universal ZFS failure threshold.
+
+Do not size capacity using current average utilization alone.
+
+## 7. ZFS memory and host resource planning
+
+ZFS ARC consumes host memory. That memory is not available to guest workloads while retained by the ARC.
+
+Proxmox documentation provides approximately 1 GB of additional memory per TB of used storage as a planning reference. The ZFS wiki provides a separate planning rule of approximately 2 GiB base memory plus 1 GiB per TiB of storage.
+
+These are planning guidelines, not guaranteed sizing formulas. They must not be combined into a single mandatory rule.
+
+PVE 8.1 and later installations configure an ARC limit by default, commonly 10% of physical RAM with a maximum of 16 GiB. The actual setting must be checked on the installed system.
+
+Relevant inspection points include:
+
+```
+cat /etc/modprobe.d/zfs.conf
+cat /sys/module/zfs/parameters/zfs_arc_max
+cat /proc/spl/kstat/zfs/arcstats
+```
+
+OpenZFS 2.4 uses the `zarcsummary` and `zarcstat` command names for the relevant ARC tools.
+
+ARC reclaim is not instantaneous. The design must reserve memory for:
+
+- Proxmox host services.
+
+- QEMU and LXC overhead.
+
+- Guest operating systems.
+
+- ZFS ARC.
+
+- Backup and replication activity.
+
+- Kernel and filesystem overhead.
+
+- Temporary recovery and failover load.
+
+The surviving node in an HA topology must be able to run all protected guests while retaining sufficient host and storage memory.
+
+## 8. Capability allocation across infrastructure layers
+
+| Capability | Physical layer | ZFS | Hypervisor | Guest OS | Application |
+| --- | --- | --- | --- | --- | --- |
+| Disk failure protection | Redundant devices | Mirror/RAIDZ | Storage handling | Filesystem recovery | Application recovery |
+| Data integrity | Device error reporting | Checksums and scrubs | Virtual disk presentation | Filesystem checks | Application consistency |
+| Snapshots | Optional array snapshots | Native snapshots | VM snapshot integration | Guest quiescing | Application-aware backup |
+| Replication | Storage-specific | Asynchronous pool/dataset replication | VM replication and HA orchestration | Guest replication | Database or application replication |
+| HA | Redundant hardware | Not provided by ZFS alone | HA restart and fencing | Service startup | Application failover |
+| Backup | Independent destination | Snapshot source | Backup integration | Guest-aware backup | Application backup |
+| Encryption | Self-encrypting devices | Dataset or pool encryption | Storage integration | Guest encryption | Application encryption |
+| Performance caching | Device cache | ARC and optional L2ARC | Hypervisor memory | Guest cache | Application cache |
+
+The architecture must avoid treating multiple layers of caching, replication or snapshots as interchangeable.
+
+## 9. Availability, replication and recovery
+
+### 9.1 ZFS replication
+
+Proxmox storage replication transfers changes between local ZFS storage on different nodes.
+
+Important characteristics:
+
+- Replication is asynchronous.
+
+- The default schedule is commonly 15 minutes.
+
+- The minimum supported interval is one minute.
+
+- The maximum schedule interval is one week.
+
+- Failed jobs are retried according to Proxmox's replication behavior.
+
+- The target storage must be configured and have sufficient free space.
+
+- The target storage ID and pool configuration must be compatible.
+
+The actual schedule must be selected from the workload's acceptable data-loss window and measured replication duration.
+
+A five-minute replication schedule does not guarantee a five-minute RPO. Job duration, failures, queueing and the age of the last successful synchronization matter.
+
+Replication does not replace backups.
+
+### 9.2 Proxmox HA
+
+HA provides VM or container recovery through the Proxmox cluster manager.
+
+HA is not uninterrupted application service. A node failure can involve:
+
+- Failure detection.
+
+- Fencing or self-fencing.
+
+- Cluster state updates.
+
+- Resource placement.
+
+- Guest restart.
+
+- Guest OS startup.
+
+- Application recovery.
+
+The application may remain unavailable during this period.
+
+The actual recovery time must be measured.
+
+Proxmox HA uses watchdog-based fencing. The default software watchdog behavior and any hardware watchdog configuration must be documented. A typical HA self-fencing timeout is around 60 seconds, and a recovery time around two minutes is often cited as a typical result. Neither figure is an application SLA or guaranteed maximum.
+
+### 9.3 Two-node and QDevice failure cases
+
+The UAT plan must test all of the following:
+
+1. One Proxmox node fails while QDevice remains reachable.
+
+2. QDevice fails while both Proxmox nodes remain healthy.
+
+3. One Proxmox node fails while QDevice is also unreachable.
+
+4. Corosync connectivity is interrupted.
+
+5. The failed node returns after the surviving node has recovered workloads.
+
+6. The failed node is prevented from starting duplicate guests.
+
+7. Recovery after a power interruption is completed safely.
+
+The surviving node must not be assumed to have quorum under every combined failure.
+
+### 9.4 HA placement and affinity
+
+Proxmox VE 9 uses node and resource affinity rules. Older HA groups are deprecated.
+
+Strict resource anti-affinity can make placement impossible if too few eligible nodes remain.
+
+For example, three MongoDB resources with strict anti-affinity cannot all be placed on only two available nodes while preserving one resource per node.
+
+The architecture must decide whether:
+
+- The application layer handles database election and placement.
+
+- A third physical host is available.
+
+- Hypervisor anti-affinity is relaxed for a documented failure mode.
+
+- Some database resources are not managed by Proxmox HA.
+
+Do not configure strict anti-affinity without testing the resulting failure placement.
+
+### 9.5 Capacity after failure
+
+For each HA alternative, calculate whether the remaining nodes can run:
+
+- All protected VMs.
+
+- Host services.
+
+- ZFS ARC.
+
+- Guest startup bursts.
+
+- Backup and replication activity.
+
+- Monitoring and management services.
+
+CPU and memory planning must use peak and recovery conditions, not average utilization.
+
+## 10. Workload-specific assessment
+
+### 10.1 MongoDB
+
+MongoDB availability should be designed at the database layer.
+
+A three-member replica set with three data-bearing members is the preferred baseline when the workload requires database-level failover.
+
+An arbiter does not store data and cannot become primary. It contributes a vote only. An arbiter should not be treated as a substitute for a data-bearing member.
+
+A two-data-bearing-member plus arbiter topology has different write concern behavior and availability trade-offs. In particular, majority write concern can stall or time out when a data-bearing member is unavailable.
+
+The database topology must be confirmed before selecting a hypervisor HA strategy.
+
+**Standalone MongoDB**
+
+- VM restart is the primary host-failure recovery mechanism.
+
+- VM-level replication can restore the VM to the latest successful replication point.
+
+- Snapshot consistency must include the database data and journal.
+
+- Use application-aware backup or a properly coordinated filesystem snapshot.
+
+- Benchmark synchronous writes and storage latency.
+
+**MongoDB replica set**
+
+- Place data-bearing members on separate physical failure domains.
+
+- Do not use hypervisor anti-affinity rules that prevent valid database recovery.
+
+- Prefer database member reinitialization and initial sync when recovering a member from stale data.
+
+- Do not silently roll a replica-set member back to an old VM snapshot.
+
+- Measure election and write interruption behavior.
+
+MongoDB elections interrupt writes. A median election time of around 12 seconds is often cited under default conditions, but actual timing depends on network and deployment conditions.
+
+**MongoDB sharded cluster**
+
+- Each shard has its own replica-set considerations.
+
+- Config servers require their own availability and backup strategy.
+
+- Backups must be coordinated across the cluster.
+
+- Independent VM snapshots do not automatically provide a consistent cluster-wide recovery point.
+
+**Snapshot and backup**
+
+For filesystem snapshots, follow MongoDB's documented procedure. This includes coordinating database writes and ensuring the data and journal are captured consistently.
+
+Logical backups such as `mongodump` are an alternative, subject to workload size and recovery requirements.
+
+### 10.2 GitLab
+
+GitLab backup and restore must follow the official GitLab procedures.
+
+Requirements:
+
+- Use `gitlab-backup create` where applicable.
+
+- Protect `/etc/gitlab/gitlab.rb`.
+
+- Protect `/etc/gitlab/gitlab-secrets.json`.
+
+- Back up object storage separately where used.
+
+- Restore against the appropriate GitLab version and edition.
+
+- Test restore of repositories, database, uploads, artifacts, packages and configuration.
+
+GitLab Gitaly Cluster and Praefect have specific backup limitations. Snapshot-based backups must not be assumed to provide a valid Gitaly Cluster backup.
+
+For a single-node GitLab deployment, Proxmox VM backup and storage replication may provide useful infrastructure recovery, but they do not replace GitLab's own backup procedure.
+
+GitLab backup duration and restore duration must be measured with production-representative data.
+
+### 10.3 Frontend and backend applications
+
+For stateless services:
+
+- Use multiple application instances where availability requires it.
+
+- Use a load balancer or service discovery.
+
+- Keep sessions and shared state outside individual instances.
+
+- Externalize uploaded files and encryption keys where appropriate.
+
+- Test long-lived connections during live migration.
+
+A VM restart can interrupt active connections and lose in-memory state.
+
+For stateful applications, define application-aware backup and recovery requirements separately.
+
+### 10.4 LXC containers
+
+Running LXC containers cannot be live-migrated in the same way as QEMU VMs.
+
+Proxmox supports restart-based container migration. This involves stopping or restarting the container and therefore causes service interruption.
+
+Bind mounts, device passthrough and host-specific dependencies require separate handling.
+
+If planned maintenance must not interrupt a service, use an application-level redundancy design rather than assuming LXC live migration.
+
+## 11. Networking, compute and security
+
+### 11.1 Cluster network
+
+Corosync requires a stable, low-latency network.
+
+Proxmox recommends low latency between cluster nodes. A target below 5 ms is a useful planning reference. Higher latency can affect cluster stability, especially as cluster size and network contention increase.
+
+The network design must include:
+
+- Dedicated or isolated Corosync traffic where appropriate.
+
+- Redundant physical paths.
+
+- Consistent MTU.
+
+- Correct VLAN configuration.
+
+- Low packet loss.
+
+- Measured latency under load.
+
+- Independent QDevice connectivity.
+
+- Management and storage network separation where justified.
+
+Corosync uses UDP ports 5405 through 5412. SSH is also used for cluster management and migration-related operations.
+
+A second Corosync link should use a different physical network path where practical.
+
+### 11.2 Replication and migration networks
+
+Replication and live migration can consume significant bandwidth.
+
+They should not be allowed to interfere with Corosync or guest application traffic.
+
+Measure:
+
+- Replication throughput.
+
+- Replication completion time.
+
+- Live migration duration.
+
+- Network packet loss.
+
+- Network congestion.
+
+- Application latency during replication and migration.
+
+### 11.3 CPU compatibility
+
+Live migration requires compatible CPU architecture and feature exposure.
+
+Proxmox documents same-vendor CPU migration as the supported baseline. Cross-vendor migration should not be assumed to work.
+
+A common virtual CPU model can help when physical nodes use different generations of the same vendor's processors. This must be tested with the actual guest operating systems and application requirements.
+
+### 11.4 Security
+
+The design must include:
+
+- Management-plane isolation.
+
+- Least-privilege administration.
+
+- MFA where available.
+
+- Restricted API tokens.
+
+- Firewall policy review.
+
+- Secure BMC access.
+
+- Backup credential separation.
+
+- Encryption key protection.
+
+- Patch and security advisory monitoring.
+
+- Audit logging.
+
+- Recovery access when the primary cluster is unavailable.
+
+PVE 9.3 includes stricter firewall validation behavior. Existing firewall configurations must be tested before migration.
+
+The nftables firewall backend is available but must not be assumed to be enabled by default. Switching firewall backends can require guest restarts and should be handled as a separate change.
+
+## 12. Backup and disaster recovery
+
+### 12.1 Backup architecture
+
+Proxmox snapshots, ZFS replication and backups serve different purposes.
+
+| Mechanism | Purpose | Main limitation |
+| --- | --- | --- |
+| ZFS snapshot | Local point-in-time recovery | Depends on the pool and host |
+| ZFS replication | Copy VM storage to another node | Asynchronous and not a backup |
+| Proxmox HA | Restart protected guests | Does not guarantee zero data loss |
+| Proxmox Backup Server | Independent VM and container backup | Requires separate storage and restore testing |
+| Application backup | Application-consistent recovery | Requires workload-specific procedures |
+| Offsite backup | Site recovery | Requires separate network, credentials and restore planning |
+
+### 12.2 Proxmox Backup Server
+
+PBS should be evaluated as the primary Proxmox backup platform where appropriate.
+
+The design must specify:
+
+- PBS release and support status.
+
+- Datastore location.
+
+- Storage redundancy.
+
+- Backup schedules.
+
+- Retention policies.
+
+- Verification schedules.
+
+- Prune and garbage collection.
+
+- Offsite synchronization.
+
+- Encryption.
+
+- Credential protection.
+
+- Restore test frequency.
+
+PBS 4.2 is a reference baseline in this assessment, not an assertion that it is the only supported release. Verify the current supported PBS release and compatibility before implementation.
+
+### 12.3 Encryption and key recovery
+
+PBS client-side encryption uses authenticated encryption.
+
+The encryption key must be protected independently of the Proxmox cluster.
+
+For PVE storage encryption, identify the relevant key material under:
+
+```
+/etc/pve/priv/storage/
+```
+
+The key must be copied to an independently protected recovery location.
+
+The recovery design must include:
+
+- Password manager or secure vault storage.
+
+- Offline recovery copy.
+
+- Restricted access.
+
+- Documented key ownership.
+
+- Periodic key recovery tests.
+
+- A procedure for restoring backups when the original cluster is unavailable.
+
+Losing the encryption key can make otherwise valid backups unusable.
+
+### 12.4 Retention and immutability
+
+Retention must be defined by business and recovery requirements.
+
+A possible retention structure includes:
+
+- Last backups.
+
+- Daily backups.
+
+- Weekly backups.
+
+- Monthly backups.
+
+- Yearly backups.
+
+The exact retention periods remain UNKNOWN.
+
+PBS is not automatically immutable or air-gapped. The architecture must provide a protected or offline copy with credentials and access controls separate from the production environment.
+
+### 12.5 Restore testing
+
+A backup is not considered proven until a restore succeeds.
+
+Restore tests must include:
+
+- VM restore.
+
+- Container restore where applicable.
+
+- Application service validation.
+
+- Database consistency checks.
+
+- GitLab configuration and secret recovery.
+
+- DNS and authentication dependencies.
+
+- Encryption key recovery.
+
+- Offsite recovery.
+
+- Measured restore time.
+
+The restore test must use a clean target and must not overwrite production data.
+
+## 13. Migration feasibility
+
+### 13.1 Migration paths
+
+The migration approach depends on the existing storage and hardware.
+
+**Path A: Existing Proxmox host with free disk bays**
+
+- Validate disk and controller compatibility.
+
+- Create the ZFS pool on unused disks.
+
+- Validate the pool.
+
+- Move VM disks.
+
+- Verify guest and application behavior.
+
+- Retain the old storage until acceptance.
+
+**Path B: Existing Proxmox host without free disk bays**
+
+- Back up all guests.
+
+- Verify backups.
+
+- Reinstall or reconfigure the host as required.
+
+- Create the ZFS pool.
+
+- Restore guests.
+
+- Validate workloads.
+
+This path requires a planned outage.
+
+**Path C: Migration to new hardware**
+
+- Build the target infrastructure.
+
+- Validate network, storage and cluster behavior.
+
+- Restore or migrate representative workloads.
+
+- Run UAT.
+
+- Migrate production workloads only after approval.
+
+### 13.2 Live migration
+
+Proxmox supports online migration of QEMU VMs with local disks under supported conditions.
+
+The command and migration method must be selected for the exact storage and version combination.
+
+Replication-assisted migration can reduce the amount of data copied during migration when a suitable replication target exists.
+
+A non-replicated local disk may require a full disk copy. Snapshot and device restrictions can affect the operation.
+
+Live migration does not guarantee zero application interruption. Long-lived connections and application timeouts must be tested.
+
+### 13.3 Container migration
+
+LXC containers cannot be live-migrated.
+
+Restart migration requires service interruption. Bind mounts and host-specific devices require additional planning.
+
+### 13.4 Rollback requirements
+
+Every migration step must have:
+
+- A known source state.
+
+- A verified backup.
+
+- A rollback procedure.
+
+- A clear decision point.
+
+- A defined data-loss consequence.
+
+- A tested recovery target.
+
+- An owner authorized to approve rollback.
+
+Do not reattach a stale disk copy after the source has continued receiving writes. That can discard data.
+
+Rollback must restore a consistent and authoritative copy of the workload.
+
+## 14. Production hard requirements
+
+Hard requirements are pass/fail gates. A design that fails a hard requirement cannot proceed to weighted scoring as a production candidate.
+
+Targets in square brackets must be agreed before UAT.
+
+### 14.1 Requirements for every architecture
+
+| ID | Requirement | Acceptance evidence |
+| --- | --- | --- |
+| H1 | Supported hypervisor release | Exact supported package inventory |
+| H2 | Supported disk access for ZFS | Controller and disk configuration evidence |
+| H3 | Required disk failure tolerance | Disk failure and resilver test |
+| H4 | Independent backups | Successful restore evidence |
+| H5 | Workload downtime within limit | Measured downtime at or below [target] |
+| H6 | Workload data loss within limit | Measured RPO at or below [target] |
+| H7 | Performance within limit | p99 latency at or below [target], throughput at or above [target] |
+| H8 | Sufficient capacity | Peak and failure-state capacity calculation |
+| H9 | Rollback procedure | Rehearsed rollback evidence |
+| H10 | Monitoring and alerting | Controlled fault generates an alert |
+| H11 | Power-loss recovery | UPS and cold-start recovery test |
+| H12 | Security controls | Access, firewall, credential and key review |
+
+### 14.2 Additional requirements for HA
+
+| ID | Requirement | Acceptance evidence |
+| --- | --- | --- |
+| HA1 | Valid quorum design | Node and QDevice failure tests |
+| HA2 | Supported storage design | Shared storage or documented replication-backed HA design |
+| HA3 | Surviving capacity | Peak failover capacity calculation |
+| HA4 | Fencing | Controlled node failure and fencing test |
+| HA5 | Network reliability | Corosync latency, loss and partition tests |
+| HA6 | Recovery behavior | Measured VM restart and application recovery |
+| HA7 | Placement rules | Failure-state placement test |
+| HA8 | Split-brain prevention | Recovery and rejoin test |
+
+### 14.3 Recommended, non-blocking requirements
+
+- ECC memory.
+
+- SSDs with power-loss protection.
+
+- Dedicated replication network.
+
+- Redundant network paths.
+
+- Independent BMC access.
+
+- Proxmox Backup Server with offsite synchronization.
+
+- Infrastructure automation.
+
+- Central monitoring.
+
+- Proxmox Datacenter Manager where multiple clusters justify it.
+
+- Documented spare disk and controller inventory.
+
+- Operational training.
+
+A recommendation becomes a hard requirement if the workload or organizational policy depends on it.
+
+## 15. UAT validation programme
+
+UAT must use representative hardware, storage and workloads.
+
+UAT evidence must include configuration, test procedure, expected result, actual result, logs, metrics, pass/fail outcome and reviewer.
+
+UAT does not automatically authorize production migration.
+
+| ID | Test | Expected result |
+| --- | --- | --- |
+| UAT-01 | Baseline storage performance | Recorded latency, IOPS and throughput |
+| UAT-02 | Single disk failure | Pool remains available within design tolerance |
+| UAT-03 | Disk replacement and resilver | Successful replacement and verified pool health |
+| UAT-04 | ZFS scrub under workload | No unexpected application impact beyond agreed limits |
+| UAT-05 | Degraded pool under database workload | Measured latency and recovery behavior |
+| UAT-06 | Snapshot and rollback | Consistent recovery to selected point |
+| UAT-07 | ZFS replication | Measured completion time and actual RPO |
+| UAT-08 | Replication interruption | Recovery and retry behavior understood |
+| UAT-09 | HA node failure | Correct fencing and guest recovery |
+| UAT-10 | QDevice loss | Expected quorum behavior |
+| UAT-11 | QDevice loss plus node failure | No unsafe duplicate guest execution |
+| UAT-12 | Corosync partition | Correct quorum and fencing behavior |
+| UAT-13 | Corosync under backup and replication load | Latency remains within agreed limits |
+| UAT-14 | Survivor node at peak load | Protected workloads fit within capacity |
+| UAT-15 | HA affinity and anti-affinity | Placement succeeds in normal and failure states |
+| UAT-16 | Live migration with local disks | Migration completes within agreed limits |
+| UAT-17 | Replication-assisted migration | Migration and data consistency validated |
+| UAT-18 | LXC restart migration | Interruption measured and accepted |
+| UAT-19 | PBS restore | VM and application restore succeeds |
+| UAT-20 | Offsite restore and key recovery | Backup can be decrypted and restored |
+| UAT-21 | MongoDB failover | Election, write interruption and consistency validated |
+| UAT-22 | MongoDB backup and restore | Database recovery passes application checks |
+| UAT-23 | GitLab backup and restore | Repositories, database, secrets and configuration validated |
+| UAT-24 | Monitoring fault injection | Alerts reach the intended operators |
+| UAT-25 | UPS power-loss simulation | Controlled shutdown and safe restart |
+| UAT-26 | Cold start after power interruption | Cluster and workloads recover correctly |
+| UAT-27 | PVE guest identity restore behavior | Expected identity and restore protections confirmed |
+| UAT-28 | Firewall validation | Existing policies work after migration |
+| UAT-29 | Backup during maintenance and recovery | Backup integrity and operational impact validated |
+| UAT-30 | Rollback rehearsal | Workload returns to the authoritative source state |
+
+### 15.1 Numeric acceptance targets
+
+The following targets must be agreed before UAT:
+
+| Metric | Target |
+| --- | --- |
+| VM disk read latency | UNKNOWN |
+| VM disk write latency | UNKNOWN |
+| p99 application latency | UNKNOWN |
+| Required IOPS | UNKNOWN |
+| Required throughput | UNKNOWN |
+| Maximum planned maintenance downtime | UNKNOWN |
+| Maximum unplanned downtime | UNKNOWN |
+| Maximum data loss | UNKNOWN |
+| Backup RPO | UNKNOWN |
+| Restore RTO | UNKNOWN |
+| HA recovery time | UNKNOWN |
+| Replication completion time | UNKNOWN |
+| Maximum pool utilization policy | Proposed review threshold: 80% |
+
+Do not replace these values with assumptions or generic vendor claims.
+
+## 16. Monitoring and operational requirements
+
+The selected architecture must provide monitoring for the following areas.
+
+| Area | Required observations |
+| --- | --- |
+| Cluster quorum | pvecm status, Corosync link status and logs |
+| HA | ha-manager status, CRM and LRM service state |
+| Watchdog | watchdog-mux and watchdog health |
+| Replication | pvesr status, job failures and last successful sync age |
+| ZFS pool | zpool status -x, pool capacity and health |
+| ZFS errors | Checksum, read and write errors |
+| Scrubs | Schedule, duration and error count |
+| ARC | ARC size, hit rate and memory pressure |
+| Disks | SMART health, temperatures, reallocated sectors and command timeouts |
+| PBS | Backup job state, verification, prune, GC and datastore capacity |
+| Network | Latency, packet loss, link state and bond state |
+| Power | UPS, battery, input power and shutdown events |
+| Applications | Database health, GitLab health and application availability |
+
+The monitoring design should provide:
+
+- Centralized metrics.
+
+- Alert routing.
+
+- Alert ownership.
+
+- Escalation.
+
+- Retention of operational evidence.
+
+- Test alerts.
+
+- Recovery procedures for monitoring outages.
+
+Prometheus and Grafana are possible monitoring components. Their inclusion is a design choice, not a mandatory product decision.
+
+Proxmox notifications and matchers should be configured and tested for the relevant failure events.
+
+## 17. Operational and financial assessment
+
+### 17.1 Cost categories
+
+The comparison must include:
+
+- Proxmox node hardware.
+
+- Disks and storage controllers.
+
+- RAM.
+
+- Network adapters and switches.
+
+- UPS and power.
+
+- Spare hardware.
+
+- PBS hardware and storage.
+
+- Offsite backup storage.
+
+- Support subscriptions.
+
+- Monitoring infrastructure.
+
+- Migration engineering.
+
+- UAT and performance testing.
+
+- Staff training.
+
+- Ongoing administration.
+
+- Hardware replacement and lifecycle costs.
+
+### 17.2 Proxmox subscriptions
+
+Proxmox VE is available under the AGPLv3 license. Subscription levels provide access to the Enterprise Repository and support services.
+
+Features are not generally gated by subscription level.
+
+Subscription cost must be calculated using the current official price list, physical CPU socket count and required support level.
+
+All nodes in a cluster should use a consistent subscription level in accordance with Proxmox's subscription guidance.
+
+PBS subscriptions must be assessed separately.
+
+Do not use unverified historic prices or support response times as the basis for the financial decision. Record the official price list and support terms at the time of approval.
+
+### 17.3 Operational complexity
+
+| Alternative | Relative complexity | Main operational burden |
+| --- | --- | --- |
+| A: Single-node ZFS | Low | Host and pool maintenance, backup and restore |
+| B: Two-node plus QDevice | Medium | Quorum, QDevice, replication and HA |
+| C: Three or more local ZFS nodes | Medium to high | Cluster, placement, replication and capacity |
+| D: Shared SAN/NAS | Medium to high | Array, multipath, network and vendor support |
+| E: Ceph | High | OSDs, monitors, recovery, network and capacity |
+| F: Multiple clusters | High | Separate operations, monitoring and recovery |
+
+## 18. Risk assessment
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| Incorrect disk controller mode | Pool corruption or data loss | Validate direct disk access and controller mode |
+| Disk failure during resilver | Data loss risk | Appropriate redundancy, spares and tested replacement |
+| Pool capacity exhaustion | Service degradation or failure | Capacity alerts and growth planning |
+| ARC memory pressure | Guest performance degradation | Measure and configure memory limits |
+| SLOG device failure | Potential loss of acknowledged synchronous writes if not protected correctly | Appropriate device selection and power-loss protection |
+| QDevice combined failure | Loss of quorum | Independent placement and combined failure testing |
+| Replication lag | Data loss on failover | Monitor last successful sync and define RPO |
+| HA restart delay | Application outage | Measure recovery and retain application redundancy |
+| Anti-affinity conflict | Failed placement | Validate failure-state placement |
+| Corosync instability | Cluster instability | Dedicated reliable network and monitoring |
+| Backup key loss | Unrecoverable encrypted backups | Independent key escrow and recovery tests |
+| Backup failure | Data loss | Restore testing and offsite copies |
+| Application-inconsistent snapshots | Database or application corruption | Application-aware backup procedures |
+| Migration rollback failure | Extended outage or data loss | Rehearsed rollback and authoritative source tracking |
+| Unsupported hardware or drivers | Operational instability | Validate exact PVE release and hardware |
+| Insufficient support capability | Extended incident recovery | Training and support plan |
+| Security misconfiguration | Unauthorized access or service exposure | Firewall and access review |
+
+## 19. Architecture evaluation and scoring
+
+### 19.1 Decision method
+
+Architecture selection uses two stages.
+
+**Stage 1: Hard requirements**
+
+Every candidate must pass the applicable hard requirements.
+
+A candidate that fails a hard requirement is rejected or returned for redesign. It must not receive a compensating weighted score.
+
+**Stage 2: Weighted scoring**
+
+Only candidates that pass the hard-requirement gate are scored.
+
+Each criterion receives a score from 1 to 5:
+
+| Score | Meaning |
+| --- | --- |
+| 1 | Poor |
+| 2 | Below requirements |
+| 3 | Acceptable with known limitations |
+| 4 | Good |
+| 5 | Very good |
+
+Each score must include supporting evidence and a confidence level.
+
+Confidence should be recorded as High, Medium or Low. An untested assumption must not receive High confidence.
+
+### 19.2 Scoring weights
+
+The revision 0.2 weighting model is retained.
+
+| Criterion | Weight |
+| --- | --- |
+| IOPS and latency | 20% |
+| Downtime and live migration | 15% |
+| Availability and fault tolerance | 15% |
+| Data integrity and durability | 15% |
+| Backup and disaster recovery | 10% |
+| Operational complexity | 10% |
+| Security | 5% |
+| Cost | 5% |
+| Migration effort and automation | 5% |
+| Total | 100% |
+
+The weighted score is calculated as:
+
+`Weighted score = sum((criterion score / 5) × criterion weight)`
+
+The result is a percentage.
+
+The score must not conceal a failed hard requirement or a low-confidence assumption.
+
+### 19.3 Candidate comparison
+
+| Alternative | Main benefit | Main limitation | Current status |
+| --- | --- | --- | --- |
+| A: Single-node ZFS | Simplicity and local storage integrity | No host HA | Requires workload RTO validation |
+| B: Two-node ZFS + QDevice | Lower node count with quorum and replication | Combined failure risk and asynchronous replication | Requires detailed failure testing |
+| C: Three or more local ZFS nodes | More placement and recovery options | Higher cost and replication complexity | Requires capacity and workload validation |
+| D: Shared SAN/NAS | Shared storage and conventional HA | Shared storage dependency and cost | Requires array and network assessment |
+| E: Ceph | Distributed storage | High operational complexity | Requires separate technical and cost assessment |
+| F: Multiple clusters | Failure and operational isolation | More administration and no cross-cluster HA | Requires site and workload justification |
+
+No final numeric architecture scores are assigned in revision 0.3. The current infrastructure inventory, workload requirements and UAT results are insufficient to support defensible scores.
+
+## 20. Open questions and required decisions
+
+The following questions must be answered before architecture approval.
+
+### Current environment
+
+1. What hypervisor and storage backend currently run production?
+
+2. How many physical nodes and clusters exist?
+
+3. What CPU, RAM, disk and network hardware is available?
+
+4. Which controllers expose disks directly?
+
+5. What are the current storage capacity and utilization figures?
+
+### Workloads
+
+6. Is MongoDB standalone, a replica set or sharded?
+
+7. How many MongoDB data-bearing members exist?
+
+8. What GitLab edition and topology are deployed?
+
+9. Are GitLab repositories stored locally or in Gitaly Cluster?
+
+10. Which applications are stateful?
+
+11. Which workloads require planned live migration?
+
+### Availability
+
+12. What downtime is acceptable for each critical workload?
+
+13. What data loss is acceptable for each workload?
+
+14. Which workloads require automatic failover?
+
+15. Is a two-node architecture acceptable?
+
+16. Is a third independent Proxmox node available?
+
+17. Is shared storage already available?
+
+### Backup and recovery
+
+18. What backup platform is currently used?
+
+19. Where are backups stored?
+
+20. What are the retention requirements?
+
+21. Are offsite or offline copies required?
+
+22. When was the last successful full restore?
+
+23. Are encryption keys independently recoverable?
+
+### Cost and operations
+
+24. What is the available hardware budget?
+
+25. What support level is required?
+
+26. Who will operate and maintain the platform?
+
+27. What monitoring and alerting infrastructure is available?
+
+28. What is the expected hardware lifecycle?
+
+## 21. Decision criteria
+
+| Outcome | Meaning |
+| --- | --- |
+| GO | All hard requirements pass and evidence supports the selected architecture |
+| CONDITIONAL GO | Only explicitly named, fundable and time-bounded gaps remain, with approved mitigations |
+| NO-GO | A hard requirement cannot be met or the benefits do not justify the cost and complexity |
+| NOT ENOUGH EVIDENCE | Required discovery, testing or validation remains incomplete |
+
+A conditional decision must identify the remaining gaps, owners, due dates and restrictions.
+
+A production migration decision requires:
+
+1. Confirmed current-state inventory.
+
+2. Approved workload RPO and RTO.
+
+3. Approved target architecture.
+
+4. Completed hardware and network validation.
+
+5. Completed UAT with retained evidence.
+
+6. Verified backup and restore.
+
+7. Tested rollback.
+
+8. Operational monitoring and ownership.
+
+9. Financial approval.
+
+10. Separate production migration authorization.
+
+## 22. References and source register
+
+The following official documentation should be used as the primary source for implementation decisions. Version-specific behavior must be checked against the exact installed release.
+
+### Proxmox
+
+- [Proxmox VE Administration Guide](https://pve.proxmox.com/pve-docs/)
+
+- [Proxmox VE 9.3 release information](https://www.proxmox.com/en/about/company-details/press-releases/proxmox-virtual-environment-9-3)
+
+- [Proxmox VE FAQ and support lifecycle](https://pve.proxmox.com/pve-docs/chapter-pve-faq.html#faq-support-table)
+
+- [Proxmox Cluster Manager](https://pve.proxmox.com/pve-docs/chapter-pvecm.html)
+
+- [Proxmox High Availability](https://pve.proxmox.com/pve-docs/chapter-ha-manager.html)
+
+- [Proxmox Storage Replication](https://pve.proxmox.com/pve-docs/chapter-pvesr.html)
+
+- [Proxmox Storage](https://pve.proxmox.com/pve-docs/chapter-pvesm.html)
+
+- [Proxmox Backup Server documentation](https://pbs.proxmox.com/docs/)
+
+### OpenZFS
+
+- [OpenZFS documentation](https://openzfs.github.io/openzfs-docs/)
+
+- [OpenZFS zpool attach](https://openzfs.github.io/openzfs-docs/man/master/8/zpool-attach.8.html)
+
+- [OpenZFS feature flags](https://openzfs.github.io/openzfs-docs/man/master/7/zpool-features.7.html)
+
+- [OpenZFS pool concepts](https://openzfs.github.io/openzfs-docs/Basic%20Concepts/)
+
+### MongoDB
+
+- [MongoDB replication](https://www.mongodb.com/docs/manual/replication/)
+
+- [MongoDB replica set architecture](https://www.mongodb.com/docs/manual/core/replica-set-architecture-three-members/)
+
+- [MongoDB filesystem snapshot backups](https://www.mongodb.com/docs/manual/tutorial/backup-with-filesystem-snapshots/)
+
+- [MongoDB backup and restore](https://www.mongodb.com/docs/manual/core/backups/)
+
+### GitLab
+
+- [GitLab backup and restore](https://docs.gitlab.com/administration/backup_restore/backup_gitlab/)
+
+- [GitLab Gitaly Cluster](https://docs.gitlab.com/administration/gitaly/)
+
+- [GitLab Praefect](https://docs.gitlab.com/administration/gitaly/praefect/)
+
+### Reference management
+
+For the final approved document:
+
+- Record the access date for each source.
+
+- Prefer official vendor documentation.
+
+- Remove third-party mirrors where an official source exists.
+
+- Record exact release versions for version-dependent claims.
+
+- Recheck support lifecycle and subscription information before approval.
+
+## 23. Final status
+
+Revision 0.3 consolidates the technical and operational changes identified during the two fact-check reviews.
+
+The architecture alternatives and weighted scoring criteria from revision 0.2 remain in place.
+
+The revised assessment makes hard requirements explicit and prevents weighted scoring from compensating for a failed production requirement.
+
+It also distinguishes local ZFS replication-backed HA from shared-storage HA, clarifies ZFS memory guidance, adds RAIDZ expansion qualifications and expands the workload, monitoring, backup, recovery and UAT requirements.
+
+**Production migration remains NO-GO.**
+
+No production architecture is approved by this document. The next decision depends on completing current-state discovery, agreeing workload-specific targets and collecting UAT evidence.
