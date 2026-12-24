@@ -1,14 +1,15 @@
-# Proxmox VE + ZFS Production Migration
-
-## Architecture Feasibility Assessment
+# Architecture Feasibility Assessment
 
 **Document:** 1 of 3  
 **Document ID:** INFRA-ARCH-PVE-ZFS-001  
+**Document title:** Architecture Feasibility Assessment  
+**Programme:** Proxmox VE + ZFS Production Migration  
 **Revision:** 0.5  
 **Date:** 23 December 2026  
 **Status:** Draft for technical review  
 **Assessment status:** GO WITH CHANGES for continued assessment  
 **Production migration decision:** NOT ENOUGH EVIDENCE  
+**Related document:** INFRA-MIG-PVE-ZFS-001, Proxmox VE and ZFS Migration Plan and UAT Programme, Revision 0.5  
 **Scope:** Architecture feasibility, technical requirements, operational impact, risks and validation criteria.
 
 ---
@@ -21,7 +22,7 @@
 | 0.2 | Previous | Architecture alternatives, storage comparison, capability mapping, workload assessment, migration analysis and weighted evaluation. |
 | 0.3 | 23 Dec 2026 | Consolidated technical fact-check updates. Added explicit hard-requirement gates, expanded HA and QDevice failure analysis, clarified ZFS replication-backed HA, added memory and RAIDZ expansion qualifications, workload-specific availability and backup requirements, monitoring, recovery, rollback and UAT criteria. Corrected Proxmox release terminology and reference handling. |
 | 0.4 | 23 Dec 2026 | Corrected Proxmox release terminology; expanded release and security baseline; added watchdog, fencing, quorum, Corosync timing, QDevice lifecycle and HA affinity requirements; clarified replication and migration network behavior; expanded ZFS ARC and RAIDZ expansion qualifications; added PBS encryption, retention and immutability limitations; expanded firewall, iSCSI, application recovery and operational acceptance requirements; aligned decision terminology and added dated source references. |
-| 0.5 | 23 Dec 2026 | Incorporated the fact-check review of revision 0.4. Corrected Corosync latency wording to the Proxmox requirement (< 5 ms) and added token/consensus formulas, active verification commands and LACP behavior; added concrete watchdog enablement, verification and self-fencing details; expanded the security and patch baseline (CVE-2026-99362 fixed kernel versions and exposure scope, subsequent advisories, OpenZFS 2.4.5 scrub requirement, Ceph 20.2.6 RGW advisory and Tentacle lifecycle, PBS 4.2.x current releases); added Proxmox VE 9.3 unique guest identity, firewall validation, iSCSI rescan and API token policy specifics; made the PBS S3 Object Lock statement definitive; corrected subscription wording to mandatory cluster-wide consistency and added complete PVE/PBS subscription data; added HA rule defaults and 9.2/9.3 HA features; corrected LXC migration wording and commands; updated reference URLs and per-source access-date policy. |
+| 0.5 | 23 Dec 2026 | Incorporated the fact-check review of revision 0.4. Corrected Corosync latency wording to the Proxmox requirement (< 5 ms) and added token/consensus formulas, active verification commands and LACP behavior; added concrete watchdog enablement, verification and self-fencing details; expanded the security and patch baseline (CVE-2026-99362 fixed kernel versions and exposure scope, subsequent advisories, OpenZFS 2.4.5 scrub requirement, Ceph 20.2.6 RGW advisory and Tentacle lifecycle, PBS 4.2.x current releases); added Proxmox VE 9.3 unique guest identity, firewall validation, iSCSI rescan and API token policy specifics; made the PBS S3 Object Lock statement definitive; corrected subscription wording to mandatory cluster-wide consistency and added complete PVE/PBS subscription data; added HA rule defaults and 9.2/9.3 HA features; corrected LXC migration wording and commands; updated reference URLs and per-source access-date policy. Retitled the document to Architecture Feasibility Assessment and added the cross-document scope table. |
 
 ---
 
@@ -71,6 +72,13 @@ The production decision is NOT ENOUGH EVIDENCE because the current production in
 ---
 
 ## 2. Scope and assessment boundaries
+
+The following table clarifies the scope of this document and of its companion migration plan.
+
+| Document | Scope | What it provides |
+| --- | --- | --- |
+| Document 1: Architecture Feasibility Assessment | Current-state analysis, target architecture alternatives, technical feasibility, risks and architecture decisions | Determines whether the proposed architecture is suitable and what remains unresolved |
+| Document 2: Migration Plan and UAT Programme | Discovery, migration sequence, backup, pilot, migration waves, host rebuild, rollback and UAT | Defines how migration readiness will be demonstrated and how an approved migration would be controlled |
 
 ### 2.1 Objectives
 
