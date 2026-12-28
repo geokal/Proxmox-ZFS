@@ -1,0 +1,42 @@
+// tsconfig.json for a React 19 + Vite 8 app, checked with TypeScript 7 (also valid on 6.0).
+// TypeScript 7 removed "baseUrl", "moduleResolution": "node" and "esModuleInterop": false.
+{
+  "compilerOptions": {
+    // Type-check only; Vite (Oxc) transpiles.
+    "target": "ES2022",
+    "noEmit": true,
+    "isolatedModules": true,
+    "moduleDetection": "force",
+
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+
+    // Automatic JSX runtime: no `import React` per file.
+    "jsx": "react-jsx",
+
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    // Checks side-effect imports too (default since TypeScript 6).
+    "noUncheckedSideEffectImports": true,
+    "skipLibCheck": true,
+
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+
+    // Since TypeScript 6 no @types package is loaded unless listed.
+    // "vite/client" types import.meta.env and asset imports.
+    "types": ["vite/client", "node"],
+
+    // Relative to this file; no "baseUrl".
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  },
+
+  // React types come from @types/react and @types/react-dom (React ships none).
+  "include": ["src", "vite.config.ts"]
+}

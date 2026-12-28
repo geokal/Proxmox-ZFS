@@ -1,0 +1,45 @@
+// Annotated Angular 22 TypeScript configuration (file: tsconfig.json, workspace root).
+// Angular 22 requires TypeScript >=6.0 <6.1. TypeScript 7 is not supported.
+// tsconfig.app.json and tsconfig.spec.json extend this file.
+{
+  "compileOnSave": false,
+  "compilerOptions": {
+    // TypeScript 6 already defaults "strict" to true; kept explicit on purpose.
+    "strict": true,
+    "noImplicitOverride": true,
+    "noPropertyAccessFromIndexSignature": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "experimentalDecorators": true,
+    "importHelpers": true,
+    "target": "ES2022",
+    // "preserve" implies bundler-style module resolution.
+    "module": "preserve"
+  },
+  "angularCompilerOptions": {
+    "enableI18nLegacyMessageIdFormat": false,
+    "strictInjectionParameters": true,
+    "strictInputAccessModifiers": true,
+    // Default since v22. `ng update` writes `false` into projects that had not set it: turn it back on.
+    "strictTemplates": true
+  },
+  "files": [],
+  "references": [{ "path": "./tsconfig.app.json" }, { "path": "./tsconfig.spec.json" }]
+}
+
+// ─── tsconfig.app.json ─────────────────────────────────────────────────────
+// {
+//   "extends": "./tsconfig.json",
+//   "compilerOptions": { "types": ["node"] },   // "node" only when SSR is used, else []
+//   "include": ["src/**/*.ts"],
+//   "exclude": ["src/**/*.spec.ts"]
+// }
+
+// ─── tsconfig.spec.json ────────────────────────────────────────────────────
+// {
+//   "extends": "./tsconfig.json",
+//   "compilerOptions": { "types": ["vitest/globals"] },
+//   "include": ["src/**/*.d.ts", "src/**/*.spec.ts"]
+// }

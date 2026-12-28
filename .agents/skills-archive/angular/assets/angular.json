@@ -1,0 +1,90 @@
+// Annotated Angular 22 workspace configuration (file: angular.json, workspace root).
+// Based on the output of `ng new my-app --ssr --style=css` with CLI 22.3 plus `ng add angular-eslint`.
+// - All builders come from @angular/build (esbuild; Vite dev server).
+// - Projects upgraded from older versions may still name @angular-devkit/build-angular builders.
+// - Zoneless is the default: there is no `polyfills: ["zone.js"]` entry.
+// - CSR-only app: delete "server", "ssr", "outputMode" and "security".
+{
+  "$schema": "./node_modules/@angular/cli/lib/config/schema.json",
+  "version": 1,
+  "cli": {
+    "packageManager": "npm",
+    "schematicCollections": ["angular-eslint"]
+  },
+  "newProjectRoot": "projects",
+  "projects": {
+    "my-app": {
+      "projectType": "application",
+      "root": "",
+      "sourceRoot": "src",
+      "prefix": "app",
+
+      // Defaults for `ng generate`. Standalone and OnPush are already the framework defaults.
+      "schematics": {
+        "@schematics/angular:component": {
+          "style": "css"
+        }
+      },
+
+      "architect": {
+        "build": {
+          "builder": "@angular/build:application",
+          "options": {
+            "browser": "src/main.ts",
+            "tsConfig": "tsconfig.app.json",
+            "assets": [{ "glob": "**/*", "input": "public" }],
+            "styles": ["src/styles.css"],
+
+            // SSR / prerendering. Render modes per route live in app.routes.server.ts.
+            "server": "src/main.server.ts",
+            // "server" = prerender plus a Node server; "static" = prerendered files only.
+            "outputMode": "server",
+            "security": {
+              // Host names the SSR server accepts. List your real hosts before deploying.
+              "allowedHosts": []
+            },
+            "ssr": { "entry": "src/server.ts" }
+          },
+          "configurations": {
+            "production": {
+              "budgets": [
+                { "type": "initial", "maximumWarning": "500kB", "maximumError": "1MB" },
+                { "type": "anyComponentStyle", "maximumWarning": "4kB", "maximumError": "8kB" }
+              ],
+              "outputHashing": "all"
+            },
+            "development": {
+              "optimization": false,
+              "extractLicenses": false,
+              "sourceMap": true
+            }
+          },
+          "defaultConfiguration": "production"
+        },
+
+        "serve": {
+          "builder": "@angular/build:dev-server",
+          "configurations": {
+            "production": { "buildTarget": "my-app:build:production" },
+            "development": { "buildTarget": "my-app:build:development" }
+          },
+          "defaultConfiguration": "development"
+        },
+
+        // Vitest is the default runner; jsdom or happy-dom must be installed.
+        // Options include "browsers", "coverage", "setupFiles", "providersFile", "runnerConfig".
+        "test": {
+          "builder": "@angular/build:unit-test"
+        },
+
+        // Added by `ng add angular-eslint`.
+        "lint": {
+          "builder": "@angular-eslint/builder:lint",
+          "options": {
+            "lintFilePatterns": ["src/**/*.ts", "src/**/*.html"]
+          }
+        }
+      }
+    }
+  }
+}

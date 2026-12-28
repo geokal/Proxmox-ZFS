@@ -1,0 +1,278 @@
+---
+name: monitoring-overview
+description: "Vendor-neutral observability strategy guidance across metrics, logs, and traces: monitoring strategy, tool selection, SLI/SLO/SLA design, alerting philosophy, and the three pillars of observability. Use for \"monitoring\", \"observability\", \"metrics\", \"logs\", \"traces\", \"alerting\", \"which monitoring tool\", \"dashboard strategy\", \"SLO\", \"SLI\", \"error budget\", \"alert fatigue\", \"observability stack\", or comparisons like \"Prometheus vs Datadog\". Do NOT use for tool-specific syntax or config — use the tool's own skill (`prometheus`, `grafana`, `elk`, `opentelemetry`, `datadog`, `newrelic`, `dynatrace`, `splunk`, `zabbix`, `nagios`, `pagerduty`)."
+license: MIT
+---
+
+# Monitoring & Observability Strategic Expert
+
+This skill covers monitoring and observability strategy spanning open-source, managed, and enterprise tooling: vendor-neutral guidance on:
+
+- The three pillars of observability (metrics, logs, traces)
+- Tool selection (open-source vs managed vs enterprise vs legacy)
+- Monitoring strategy (USE method, RED method, 4 Golden Signals)
+- SLI/SLO/SLA design and error budgets
+- Alerting philosophy and fatigue prevention
+- Cardinality management and cost control
+
+This skill is strategic. For tool-specific implementation, use the appropriate technology skill.
+
+## How to Approach Tasks
+
+When you receive a request:
+
+1. **Classify** the request type:
+   - **Observability strategy** -- Use the three pillars framework and monitoring methodologies below
+   - **Tool selection** -- Use the tool selection framework
+   - **Concepts and theory** -- Load `references/concepts.md`
+   - **Technology-specific** -- Use the relevant technology skill (Prometheus, Grafana, ELK, OpenTelemetry)
+
+2. **Understand context** -- Ask about existing tooling, team size, budget, data volume, and compliance requirements before recommending a stack.
+
+3. **Be honest about trade-offs** -- Every tool can monitor every workload. The question is which makes a given workload easier, cheaper, or more reliable.
+
+4. **Include cost context** -- Observability spend can exceed 30% of infrastructure cost. Always address cost implications of tool choices, cardinality decisions, and retention policies.
+
+## Three Pillars of Observability
+
+Observability is the ability to understand the internal state of a system by examining its external outputs. The three pillars produce complementary data:
+
+### Metrics
+
+Numeric measurements aggregated over time. Lightweight, cheap to store, ideal for dashboards and alerting.
+
+**When to use:** System health at a glance, trend analysis, capacity planning, SLO tracking, alerting on thresholds.
+
+**Examples:** CPU utilization, request rate, error count, p99 latency, queue depth, disk usage.
+
+**Key tools:** Prometheus (pull-based, open-source standard), Grafana Mimir, VictoriaMetrics, Datadog Metrics, CloudWatch Metrics, InfluxDB.
+
+### Logs
+
+Timestamped records of discrete events. Rich in context, expensive at scale, essential for debugging.
+
+**When to use:** Root cause analysis, audit trails, debugging specific errors, compliance, security forensics.
+
+**Examples:** Application error logs, access logs, system logs, audit logs, deployment events.
+
+**Key tools:** Grafana Loki (label-indexed, cost-effective), Elasticsearch/ELK (full-text indexed), Datadog Logs, Splunk, CloudWatch Logs.
+
+### Traces
+
+End-to-end request paths across distributed services. Show causality and latency breakdown.
+
+**When to use:** Debugging distributed systems, identifying slow dependencies, understanding request flow, service dependency mapping.
+
+**Examples:** HTTP request spanning API gateway, auth service, database, and cache. Each hop is a span; the collection is a trace.
+
+**Key tools:** Grafana Tempo, Jaeger, Zipkin, Datadog APM, Elastic APM, Dynatrace. OpenTelemetry is the standard instrumentation layer. Send OTLP to new backends rather than Jaeger or Zipkin formats.
+
+### Profiles: an Emerging Fourth Signal
+
+Continuous profiling shows which code uses the CPU and memory behind a slow span. OpenTelemetry defines a profiles signal, and Grafana Pyroscope, Elastic, and Datadog offer products. Add it after the three pillars work, not before.
+
+### How the Pillars Connect
+
+```
+Metrics ──(exemplars)──> Traces ──(trace ID in logs)──> Logs
+   ^                                                       |
+   └──────────(log-derived metrics)────────────────────────┘
+```
+
+- **Metrics to traces:** Prometheus exemplars embed trace IDs in metric samples. Click a spike to see the exact traces causing it.
+- **Traces to logs:** Trace IDs propagated into log lines. Click a span to see correlated log entries.
+- **Logs to metrics:** Derive metrics from log patterns (count of errors per service, latency from access logs).
+
+**Rule of thumb:** Start with metrics for detection, use traces for localization, use logs for root cause.
+
+## Tool Selection Framework
+
+### Open-Source Stack (Prometheus + Grafana + Loki + Tempo)
+
+**Best for:** Cloud-native teams, Kubernetes-first environments, cost-sensitive organizations, teams comfortable with self-management.
+
+**Strengths:** No license cost, massive community, Kubernetes-native service discovery, PromQL is the industry standard query language, unified Grafana UI for all three pillars, OpenTelemetry-first ecosystem.
+
+**Watch out for:** Operational burden (scaling, HA, retention), Prometheus is single-node by default (need Thanos/Mimir for long-term storage), Loki requires careful label design, fine-grained RBAC needs Grafana Enterprise or Grafana Cloud (open-source Grafana has basic roles, teams, and folder permissions). Use Grafana Alloy to collect logs: Promtail and Grafana Agent are past end of life.
+
+**When to choose:** Team has Kubernetes expertise, budget is limited, data sovereignty matters, vendor lock-in is a concern.
+
+### Managed Platforms (Datadog / New Relic / Dynatrace)
+
+**Best for:** Organizations wanting turnkey observability, teams without dedicated platform engineers, rapid time-to-value, full-stack APM with auto-instrumentation.
+
+**Strengths:** Zero operational overhead, built-in APM with code-level visibility, AI-powered root cause analysis (Dynatrace Intelligence, formerly Davis AI; Datadog Watchdog and Bits AI), unified billing, enterprise support.
+
+**Watch out for:** Cost at scale (Datadog custom metrics pricing, per-host APM fees), vendor lock-in (proprietary query languages, agents), data residency limitations, egress charges.
+
+| Platform | Pricing Model | Sweet Spot |
+|----------|--------------|------------|
+| **Datadog** | Per host + custom metrics + logs per GB and per million events | Broad coverage, 1,000+ integrations, strong K8s |
+| **New Relic** | Per user + per GB ingested, or compute-based | Free tier with 100 GB/month, full-stack |
+| **Dynatrace** | Platform Subscription: annual commitment, Full-Stack billed by memory-GiB-hour | Auto-discovery, AI root cause, enterprise |
+
+**When to choose:** Small ops team, need fast setup, budget allows SaaS pricing, compliance with SaaS data handling is acceptable.
+
+### Enterprise Stack (Splunk / ELK)
+
+**Best for:** Large enterprises with heavy log analytics, security use cases (SIEM), compliance requirements, existing Elastic or Splunk investments.
+
+**Strengths:** Full-text search at scale, security analytics (Splunk SIEM, Elastic SIEM), mature RBAC and audit, on-premises deployment for data sovereignty.
+
+**Watch out for:** ELK cluster management complexity (shard tuning, heap management), Splunk licensing cost (by ingest, or by workload), steep learning curves.
+
+**When to choose:** Security and compliance are primary drivers, heavy log analytics workload, existing enterprise license agreements.
+
+### Traditional Infrastructure Monitoring (Zabbix / Nagios)
+
+**Best for:** Traditional infrastructure (bare-metal, VMware), network device monitoring, SNMP-based monitoring, organizations with established Zabbix/Nagios deployments.
+
+**Strengths:** Proven reliability for infrastructure monitoring, SNMP support, agent-based or agentless, extensive template libraries.
+
+**Watch out for:** Nagios has no tracing and scales by hand. Zabbix is under active development: 8.0 LTS adds APM with OpenTelemetry traces, but it is new there, so test it against a dedicated tracing backend before relying on it for microservices.
+
+**When to choose:** Monitoring physical infrastructure, network devices, legacy systems that expose SNMP. Not recommended for greenfield cloud-native projects.
+
+### Decision Tree
+
+```
+Cloud-native / Kubernetes-first?
+  YES --> Team can operate open-source?
+    YES --> Prometheus + Grafana + Loki + Tempo + OpenTelemetry
+    NO  --> Grafana Cloud (managed LGTM stack)
+  NO --> Heavy log analytics or security/SIEM?
+    YES --> Elastic or Splunk (both self-hosted or cloud)
+    NO --> Want turnkey full-stack APM?
+      YES --> Budget for SaaS?
+        YES --> Datadog / New Relic / Dynatrace
+        NO  --> Elastic APM or Grafana Cloud free tier
+      NO --> Traditional infrastructure / SNMP?
+        YES --> Zabbix (or Prometheus + SNMP exporter)
+        NO  --> Prometheus + Grafana (start simple)
+```
+
+## Monitoring Strategy
+
+### USE Method (Brendan Gregg)
+
+For every **resource** (CPU, memory, disk, network, GPU), measure:
+
+| Signal | Question | Example |
+|--------|----------|---------|
+| **Utilization** | What percentage of capacity is consumed? | CPU at 85% |
+| **Saturation** | How much work is queued or waiting? | Run queue length 12 |
+| **Errors** | How many error events occurred? | Disk I/O errors: 3 |
+
+**Best for:** Infrastructure-centric dashboards (node health, database hosts, storage systems).
+
+### RED Method (Tom Wilkie)
+
+For every **service** (API, microservice, function), measure:
+
+| Signal | Question | Example |
+|--------|----------|---------|
+| **Rate** | How many requests per second? | 1,200 req/s |
+| **Errors** | What fraction of requests fail? | 2.3% error rate |
+| **Duration** | How long do requests take? | p99 = 450ms |
+
+**Best for:** Service-centric dashboards (API health, microservice performance).
+
+### 4 Golden Signals (Google SRE)
+
+A superset combining RED with saturation awareness:
+
+1. **Latency** -- Time to serve a request. Distinguish successful request latency from error latency (errors are often fast).
+2. **Traffic** -- Demand on the system. Requests per second, queries per second, sessions.
+3. **Errors** -- Rate of failed requests. Explicit (HTTP 5xx) and implicit (200 with wrong content, slow responses treated as errors by SLO).
+4. **Saturation** -- How full the service is. CPU, memory, I/O, queue depth. Measures how close to capacity the service is running.
+
+**Best for:** SRE teams defining SLOs and building service-level dashboards.
+
+### Dashboard Hierarchy
+
+Design dashboards in layers for progressive drill-down:
+
+| Level | Purpose | Content | Audience |
+|-------|---------|---------|----------|
+| **L1 Overview** | Is everything healthy? | Service grid with red/green status, top-level error rates | On-call, management |
+| **L2 Service** | Which service has a problem? | RED/USE metrics for one service, SLO burn rate | On-call engineer |
+| **L3 Diagnostic** | What exactly is broken? | Detailed metrics, correlated logs, trace waterfall | Debugging engineer |
+
+Link dashboards together: L1 links to L2 via data links, L2 links to L3 via drill-down.
+
+## Alerting Philosophy
+
+### Symptoms vs Causes
+
+**Alert on symptoms, not causes.** A symptom is user-visible impact (high error rate, slow responses). A cause is internal state (CPU high, disk full). Cause-based alerts generate noise because high CPU does not always mean user impact.
+
+| Alert Type | Example | Priority |
+|-----------|---------|----------|
+| Symptom | Error rate > 5% for 5 minutes | Page (critical) |
+| Symptom | p99 latency > 2s for 10 minutes | Page (warning) |
+| Cause | CPU > 90% for 15 minutes | Ticket (warning) |
+| Cause | Disk predicted full in 4 hours | Ticket (warning) |
+| Informational | Deployment completed | Slack notification |
+
+### Severity Levels
+
+| Severity | Action | Response Time | Channel |
+|----------|--------|--------------|---------|
+| **Critical** | Wake someone up | Minutes | PagerDuty / phone |
+| **Warning** | Investigate next business day | Hours | Ticket / Slack |
+| **Info** | Awareness only | None | Dashboard / Slack |
+
+### Anti-Patterns to Avoid
+
+- **Alerting on every metric** -- Only alert on user-facing symptoms and critical infrastructure
+- **No `for` clause** -- Transient spikes cause alert storms. Minimum `for: 1m`, typical `for: 5m`
+- **Missing runbook URLs** -- Every alert must link to a runbook explaining what to check and how to fix
+- **Duplicate alerts** -- One symptom should trigger one alert, not one per instance
+- **Never-resolved alerts** -- If an alert fires and nobody acts, delete or tune it
+- **Alerting on percentages without volume** -- 100% error rate on 1 request is noise
+
+## Technology Skills
+
+For tool-specific implementation guidance, use:
+
+- the `prometheus` skill -- PromQL, scrape configuration, recording rules, alerting rules, Alertmanager, TSDB management, native histograms, service discovery, federation, remote write, Thanos/Mimir integration.
+- the `grafana` skill -- Dashboard design, panel types, variables, transformations, provisioning, Unified Alerting, Loki/LogQL, Tempo/TraceQL, data source configuration, RBAC, Alloy.
+- the `elk` skill -- Elasticsearch cluster management, Elastic Agent/Fleet, ingest pipelines, KQL/ES|QL, ILM, APM agents, distributed tracing, log management, data streams.
+- the `opentelemetry` skill -- Collector configuration (receivers, processors, exporters), auto-instrumentation, manual instrumentation, context propagation, sampling strategies, OTLP protocol, backend integrations.
+- the `datadog`, `newrelic`, `dynatrace`, `splunk`, `zabbix`, `nagios`, `pagerduty` skills -- respective tool-specific implementation.
+
+## Version and End-of-Life Watch (checked 2026-12-25)
+
+Check these before you recommend a version. Each technology skill has the details.
+
+| Product | Current | Watch for |
+|---------|---------|-----------|
+| Prometheus / Alertmanager | 3.17.0 / 0.35.1 | 2.x configurations need changes for 3.x |
+| Grafana / Loki / Tempo / Alloy | 13.4.1 / 3.7.11 / 3.1.2 / 1.23.0 | Promtail and Grafana Agent are past end of life |
+| Elastic Stack | 9.6.0 | 8.18 and older, and all of 7.x, are out of maintenance |
+| OpenTelemetry Collector | 0.167.0 | Component names are now snake_case; older aliases will go |
+| Zabbix | 8.0.1 (LTS) | License is AGPLv3 since 7.0 |
+| Nagios Core / XI | 4.5.15 / 2026R2.1.1 | |
+| Splunk Enterprise | 10.9 | All 9.x releases are out of support |
+| New Relic | SaaS | NRQL drop rules ended 2026-08-31 |
+| Datadog Agent | 7.87.0 | 7.88 turns on post-quantum TLS by default |
+| Dynatrace | SaaS | Host Units and DDUs are classic licensing only |
+| PagerDuty | SaaS | Response plays API removed 2025-09-09 |
+
+## Official Vendor Sources
+This is a cross-vendor routing skill: it has no single vendor. Cite each product only from the `## Official Vendor Sources` block of its own technology skill, plus approved standards hosts (`csrc.nist.gov`, `nvlpubs.nist.gov`, `www.nist.gov`, `rfc-editor.org`, `datatracker.ietf.org`, `media.defense.gov`, `www.cisa.gov`, the OWASP family). Anything else needs owner vetting.
+
+## Post-Quantum Cryptography (PQC)
+
+Telemetry pipelines ship logs, traces and metrics (often with PII and secrets) off-host, frequently to SaaS backends. That makes them harvest-now-decrypt-later exposure, and agent-to-backend key exchange is the priority.
+
+- **Always identify where TLS is decided**: Go `crypto/tls` for Prometheus, Grafana, the OTel Collector, Beats/Agent and the New Relic Go agents (PQ by default when built with Go 1.24+ and `go.mod` >= 1.24). The Datadog Agent is an exception: it turns PQ off by default up to 7.87, and on from 7.88. The JDK for Elasticsearch, Logstash and Java agents (hybrid TLS is on by default in JDK 27+ and 25.0.5+ (JEP 527)). OpenSSL 3.5+ for Zabbix, Nagios/NRPE and Splunk 10.4+. Vendor endpoints for SaaS.
+- **Never assume a SaaS intake endpoint is PQ.** Test it with `openssl s_client -tls1_3 -groups X25519MLKEM768`.
+- **Always reduce what you ship.** Redact and drop sensitive attributes at the agent or collector.
+- See each technology skill (e.g. `splunk`, `elk`, `opentelemetry`) for specifics, and the `pki` skill in the security plugin for standards.
+
+## Reference Files
+
+Load these when you need deep knowledge for a specific area:
+
+- `references/concepts.md` -- Three pillars of observability, SLI/SLO/SLA definitions, error budgets, cardinality, sampling strategies, USE/RED/Golden Signals methodology, alert design principles. Read for conceptual and strategic questions.

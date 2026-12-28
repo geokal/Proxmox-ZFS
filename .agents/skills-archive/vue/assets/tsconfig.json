@@ -1,0 +1,42 @@
+{
+  // App tsconfig for Vue 3.5 + Vite 8, checked 2026-12-25 with vue-tsc 3.4 on TypeScript 6.0.
+  // vue-tsc needs the TypeScript 6 API. It does not run on a plain TypeScript 7 install;
+  // see references/patterns/typescript.md. create-vue splits this into
+  // tsconfig.app.json / tsconfig.node.json / tsconfig.vitest.json and extends @vue/tsconfig.
+  "compilerOptions": {
+    "target": "ESNext",              // Vite does the downleveling
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    // "exactOptionalPropertyTypes": true,  // opt-in; often conflicts with third-party types
+
+    // Vue JSX/TSX
+    "jsx": "preserve",
+    "jsxImportSource": "vue",
+
+    // Path aliases (mirror vite.config.ts resolve.alias).
+    // No "baseUrl": TypeScript 6 deprecates it and 7 removes it.
+    "paths": {
+      "@/*": ["./src/*"]
+    },
+
+    "types": ["vite/client"],        // TS 6+ defaults to [], so list global types
+    "verbatimModuleSyntax": true,    // import type for type-only imports
+    "moduleDetection": "force",
+    "resolveJsonModule": true,
+
+    "noEmit": true,                  // Vite builds; vue-tsc only checks
+    "skipLibCheck": true
+  },
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "src/**/*.vue",                  // .vue files included for vue-tsc
+    "env.d.ts"
+  ],
+  "exclude": ["node_modules", "dist"]
+}
