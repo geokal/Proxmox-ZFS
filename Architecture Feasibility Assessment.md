@@ -4,12 +4,12 @@
 **Document ID:** INFRA-ARCH-PVE-ZFS-001  
 **Document title:** Architecture Feasibility Assessment  
 **Programme:** Proxmox VE + ZFS Production Migration  
-**Revision:** 0.5  
-**Date:** 23 December 2026  
+**Revision:** 0.6  
+**Date:** 30 December 2026  
 **Status:** Draft for technical review  
 **Assessment status:** GO WITH CHANGES for continued assessment  
 **Production migration decision:** NOT ENOUGH EVIDENCE  
-**Related document:** INFRA-MIG-PVE-ZFS-001, Proxmox VE and ZFS Migration Plan and UAT Programme, Revision 0.5  
+**Related document:** INFRA-MIG-PVE-ZFS-001, Proxmox VE and ZFS Migration Plan and UAT Programme, Revision 0.6  
 **Scope:** Architecture feasibility, technical requirements, operational impact, risks and validation criteria.
 
 ---
@@ -23,6 +23,8 @@
 | 0.3 | 23 Dec 2026 | Consolidated technical fact-check updates. Added explicit hard-requirement gates, expanded HA and QDevice failure analysis, clarified ZFS replication-backed HA, added memory and RAIDZ expansion qualifications, workload-specific availability and backup requirements, monitoring, recovery, rollback and UAT criteria. Corrected Proxmox release terminology and reference handling. |
 | 0.4 | 23 Dec 2026 | Corrected Proxmox release terminology; expanded release and security baseline; added watchdog, fencing, quorum, Corosync timing, QDevice lifecycle and HA affinity requirements; clarified replication and migration network behavior; expanded ZFS ARC and RAIDZ expansion qualifications; added PBS encryption, retention and immutability limitations; expanded firewall, iSCSI, application recovery and operational acceptance requirements; aligned decision terminology and added dated source references. |
 | 0.5 | 23 Dec 2026 | Incorporated the fact-check review of revision 0.4. Corrected Corosync latency wording to the Proxmox requirement (< 5 ms) and added token/consensus formulas, active verification commands and LACP behavior; added concrete watchdog enablement, verification and self-fencing details; expanded the security and patch baseline (CVE-2026-99362 fixed kernel versions and exposure scope, subsequent advisories, OpenZFS 2.4.5 scrub requirement, Ceph 20.2.6 RGW advisory and Tentacle lifecycle, PBS 4.2.x current releases); added Proxmox VE 9.3 unique guest identity, firewall validation, iSCSI rescan and API token policy specifics; made the PBS S3 Object Lock statement definitive; corrected subscription wording to mandatory cluster-wide consistency and added complete PVE/PBS subscription data; added HA rule defaults and 9.2/9.3 HA features; corrected LXC migration wording and commands; updated reference URLs and per-source access-date policy. Retitled the document to Architecture Feasibility Assessment and added the cross-document scope table. |
+
+| 0.6 | 30 Dec 2026 | P1 fix INC-06 from INFRA-REV-PVE-ZFS-001: pool capacity thresholds changed to 75% warning / 80% review trigger / 85% critical on post-ZFS usable capacity (§6.5 and §15 targets). No other content changed. |
 
 ---
 
@@ -679,7 +681,7 @@ Pool capacity must include:
 - Resilver and maintenance headroom.
 - Growth during the planning period.
 
-A practical planning threshold is to begin capacity review before a pool approaches 80% utilization. This is a planning policy, not a universal ZFS failure threshold.
+Pool capacity thresholds are **75% warning, 80% capacity-review trigger and 85% critical**, applied to post-ZFS usable capacity (after pool slop, metadata and snapshot/replication growth), not to raw reported capacity. Capacity review must begin before a pool approaches the 80% trigger, and a pool at or above 85% is a critical condition requiring immediate action: a storage that runs full returns I/O errors to every guest using it and may corrupt guest filesystems. These are planning policies, not universal ZFS failure thresholds.
 
 Do not size capacity using current average utilization alone.
 
@@ -1776,7 +1778,7 @@ The following targets must be agreed before UAT.
 | HA recovery time | UNKNOWN |
 | Replication completion time | UNKNOWN |
 | Corosync latency | Required: below 5 ms (Proxmox requirement); final target requires approval |
-| Maximum pool utilization policy | Proposed review threshold: 80% |
+| Maximum pool utilization policy | 75% warning / 80% review trigger / 85% critical, on post-ZFS usable capacity |
 
 Do not replace these values with assumptions or generic vendor claims.
 
@@ -2130,7 +2132,7 @@ The assessment status and production migration decision are separate.
 | GO WITH CHANGES | Continue assessment subject to the specified technical corrections, discovery and validation work |
 | HOLD | Assessment cannot progress until a named dependency or decision is resolved |
 
-Revision 0.5 is **GO WITH CHANGES** for continued assessment.
+Revision 0.6 is **GO WITH CHANGES** for continued assessment.
 
 ### 21.2 Production decision
 
@@ -2254,7 +2256,7 @@ For the final approved document:
 
 ## 23. Final status
 
-Revision 0.5 incorporates the fact-check review of revision 0.4 while retaining the architecture alternatives and weighted scoring criteria from revision 0.2 and the hard requirements and UAT identifiers from revision 0.3.
+Revision 0.5 incorporated the fact-check review of revision 0.4 while retaining the architecture alternatives and weighted scoring criteria from revision 0.2 and the hard requirements and UAT identifiers from revision 0.3.
 
 The revision:
 

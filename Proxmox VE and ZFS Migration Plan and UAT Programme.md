@@ -2,13 +2,22 @@
 
 **Document ID:** INFRA-MIG-PVE-ZFS-001  
 **Document title:** Proxmox VE and ZFS Migration Plan and UAT Programme  
-**Revision:** 0.5  
+**Revision:** 0.6  
 **Status:** Draft for technical review  
 **Classification:** Internal  
-**Related document:** INFRA-ARCH-PVE-ZFS-001, Architecture Feasibility Assessment, Revision 0.5  
+**Related document:** INFRA-ARCH-PVE-ZFS-001, Architecture Feasibility Assessment, Revision 0.6  
 **Companion document:** INFRA-OPS-PVE-ZFS-001, Operational Runbooks, to be produced separately  
 **Assessment baseline:** Proxmox VE 9.3.x, OpenZFS 2.4.x and Proxmox Backup Server 4.2.x, subject to final compatibility verification  
 **Production migration authorization:** NOT AUTHORIZED
+
+---
+
+## Revision history
+
+| Revision | Date | Changes |
+| --- | --- | --- |
+| 0.5 | 23 Dec 2026 | Migration plan and UAT programme as assessed by INFRA-REV-PVE-ZFS-001. |
+| 0.6 | 30 Dec 2026 | P1 fixes from INFRA-REV-PVE-ZFS-001: concrete Phase 2 pool/property settings, ARC min/max verification and swap-on-ZFS policy (§8.2, GAP-02/GAP-03); 75%/80%/85% capacity thresholds (§8.4, §15.5, INC-06); ZFS-root boot chain in §12.2, §13.4 and §19 items 15–17 (GAP-01); ZED and scrub cadence (§16); UAT-47 to UAT-55 added without renumbering (GAP-06). |
 
 ---
 
@@ -104,7 +113,7 @@ Any assumption found to be false must be recorded as a planning constraint or ri
 
 ## 3. Relationship with Document 1
 
-Document 1, INFRA-ARCH-PVE-ZFS-001 Rev 0.5, remains the architecture authority for this assessment.
+Document 1, INFRA-ARCH-PVE-ZFS-001 Rev 0.6, remains the architecture authority for this assessment.
 
 Document 2 consumes its findings and decisions. It does not replace its architecture alternatives, weighted evaluation, technical baseline or open questions.
 
@@ -428,6 +437,24 @@ Validate:
 
 Do not introduce deduplication, special vdevs or SLOG devices without a workload-specific justification and a tested design.
 
+Concrete pool and property settings to validate and record (not universal values; each must be confirmed against the actual devices and workload):
+
+- `ashift=12` for 4K-sector devices, after confirming physical sector size; `ashift` is set at pool creation and cannot be changed afterwards.
+- Create pools only from stable `/dev/disk/by-id/...` identifiers, never `/dev/sdX` names.
+- Preview every pool creation with `zpool create -n` and record the preview before creating the pool.
+- `volblocksize` (default 8 KiB) is creation-only for zvols and must be chosen per workload before guest disks are created; `recordsize` applies to datasets, not zvols.
+- `sparse` (ZFS thin provisioning) as the `zfspool` storage option, with the over-provisioning risk explicitly accepted and monitored against the §8.4 thresholds; `mountpoint` default `/<pool>` unless deliberately changed.
+- Property baseline candidates: `compression=lz4`, `atime=off` where application requirements allow, `dedup=off`, `sync=standard` unless a workload-specific justification is approved.
+- A special vdev cannot be removed once added, and losing it loses the pool; SLOG, L2ARC and special vdevs require the justification above.
+- If a test/UAT Proxmox host is itself a VM (nested), do not use virtio disks for it; use IDE or SCSI (virtio SCSI controller is acceptable).
+
+Acceptance: record `zpool get ashift,health,autotrim,autoexpand` (and the full feature list) and `zfs get compression,recordsize,volblocksize,sync` for every pool and dataset before guest migration.
+
+ARC and swap policy (Phase 2 design, verified again in Phase 6 for ZFS-root hosts):
+
+- Record `zfs_arc_max` and `zfs_arc_min` per host. `zfs_arc_min` defaults to 1/32 of RAM (2 GiB on a 64 GB host); if `zfs_arc_max <= zfs_arc_min`, the max is silently ignored, so lower `zfs_arc_min` first when a cap at or below the default minimum is intended. On ZFS-root hosts run `update-initramfs -u -k all` after changing ARC settings and reboot; record the effective `/sys/module/zfs/parameters/zfs_arc_max` and `zfs_arc_min` values after reboot.
+- Decide the swap policy explicitly: prefer a swap partition on a physical disk over `rpool/swap` (swap on a zvol can block the server or generate high I/O load, notably during backups to external storage). If zvol swap is retained, record the risk, set `vm.swappiness=10` (persisted in `/etc/sysctl.d/99-swappiness.conf`), and pass the backup-during-swap test (UAT-51).
+
 ### 8.3 Pool creation and validation
 
 The operational runbook must define the exact device identification, pool creation and verification procedure.
@@ -460,7 +487,7 @@ Capacity must account for:
 - Resilver and maintenance headroom.
 - ZFS metadata and operational overhead.
 
-A proposed 80% utilization threshold is a planning review trigger, not a universal technical limit. The final threshold must be approved for the selected workload and topology.
+Pool capacity thresholds are **75% warning, 80% capacity-review trigger and 85% critical**, applied to post-ZFS usable capacity after overhead and snapshot/replication growth — not to raw reported capacity. They are planning policies, not universal technical limits, and must be approved for the selected workload and topology. A storage that runs full returns I/O errors to every guest using it.
 
 ### 8.5 Phase 2 exit criteria
 
@@ -678,6 +705,11 @@ Before authorizing a host rebuild, verify:
 - Monitoring and alerting.
 - Independent backup of required configuration.
 - Access to BMC or out-of-band console.
+- ZFS-root boot chain: bootloader choice (`proxmox-boot-tool` with systemd-boot or GRUB on ESP) and `proxmox-boot-tool status`; a ZFS-root install creates `rpool`, `rpool/ROOT/pve-1`, `rpool/data` and `rpool/swap`.
+- `zpool upgrade` prohibition: do not upgrade `rpool` while the system boots with GRUB — this renders the system unbootable. Record the bootloader and pool feature state before any upgrade is considered.
+- Failed bootable-disk replacement procedure: partition copy (`sgdisk <healthy> -R <new>`, `sgdisk -G <new>`), `zpool replace -f`, then `proxmox-boot-tool format <new ESP>` and `proxmox-boot-tool init <new ESP> [grub]`, or `grub-install <new disk>` where GRUB is used.
+- ARC changes on a ZFS-root host require `update-initramfs -u -k all` and a reboot, with effective values recorded afterwards (see §8.2); swap policy for `rpool/swap` decided per §8.2.
+- Kernel pin state (`proxmox-boot-tool kernel list`): no pin to a superseded or vulnerable kernel may remain across the rebuild.
 
 ### 12.3 Host configuration preservation
 
@@ -750,6 +782,7 @@ Before removing a node:
 - Confirm independent management access.
 - Confirm the approved maintenance window.
 - Confirm that the node cannot unexpectedly rejoin with its old configuration.
+- Confirm the rebuilt node holds no guests at join: joining a cluster overwrites all existing configuration in `/etc/pve`, the node inherits the cluster storage configuration, and any node-specific storage entries and node restrictions must be re-applied and verified after join. The `/etc/pve` backup is reference only.
 
 If Ceph is present, its specific removal and data-rebalancing requirements must be handled separately. This plan does not assume Ceph is deployed.
 
@@ -784,7 +817,7 @@ Do not execute node deletion commands without confirming the actual node state a
 
 The rebuilt node must pass:
 
-- Boot and reboot validation.
+- Boot and reboot validation, including `proxmox-boot-tool status` showing all ESPs in sync with kernel/initrd present on every ESP, and `proxmox-boot-tool kernel list` showing no unintended kernel pin.
 - ZFS pool health validation.
 - Network and bridge validation.
 - Corosync membership validation.
@@ -913,6 +946,15 @@ These tests extend the original programme. They do not replace or renumber UAT-0
 | UAT-44 | Single-node rebuild and workload restore | Host and representative workloads recover using the approved procedure |
 | UAT-45 | Existing VM data pool re-import and validation | A separate data pool can be imported and its contents validated using the approved procedure |
 | UAT-46 | Full recovery exercise | Infrastructure and application services recover within approved RTO and RPO limits |
+| UAT-47 | Pool capacity warning/critical alerting and pool-full behaviour (test pool) | Alerts fire at 75% and 85%; guest I/O error behaviour at 100% is observed and understood |
+| UAT-48 | ARC limits effective after reboot, including under HA failover load | `/sys` `zfs_arc_max`/`zfs_arc_min` match the design; no silent ignore of max ≤ min; ARC pressure measured |
+| UAT-49 | ZED event notification delivery | ZED email/notification for a test pool event reaches the intended operators |
+| UAT-50 | ZFS-root boot safety: `zpool upgrade` vs GRUB (lab only) and `proxmox-boot-tool` ESP rebuild | GRUB/`zpool upgrade` unbootable case reproduced only in lab; ESP rebuild restores synced boot entries |
+| UAT-51 | Swap behaviour during backup (if `rpool/swap` retained) | Backup completes without host blocking or unacceptable I/O load at the approved swappiness |
+| UAT-52 | Disk serial / by-id mapping reconciliation | Every disk maps uniquely by serial, WWN and `/dev/disk/by-id`; no duplicates or missing entries |
+| UAT-53 | Nested Proxmox VE UAT host disk type (if UAT runs nested) | Nested host uses IDE/SCSI disks, not virtio, and ZFS operates correctly |
+| UAT-54 | Kernel pin check after patching | `proxmox-boot-tool kernel list` shows no pin to a superseded/vulnerable kernel; `uname -r` after reboot is the fixed kernel |
+| UAT-55 | Cluster rejoin overwrite behaviour | Joining node holds no guests; `/etc/pve` overwrite and storage re-registration/node restrictions verified after join |
 
 ### 15.4 Additional test coverage
 
@@ -971,6 +1013,14 @@ These tests extend the original programme. They do not replace or renumber UAT-0
 - Verify that the rebuilt host cannot accidentally reappear with stale cluster configuration.
 - Verify the data pool can be imported without relying on the original host root filesystem.
 
+**UAT-47 through UAT-55: ZFS negative and safety tests**
+
+- Run pool-fill tests only on a disposable test pool, never on production storage.
+- Record alert delivery evidence, not only alert generation (UAT-47, UAT-49).
+- Record effective ARC values from `/sys` after reboot, not only configured values (UAT-48).
+- Reproduce the GRUB/`zpool upgrade` failure only in a lab; on production hosts verify the prohibition procedurally (UAT-50).
+- Reconcile serials against physical bay labels where available (UAT-52).
+
 **UAT-46: Full recovery**
 
 - Recover a representative infrastructure component.
@@ -1001,7 +1051,7 @@ The following targets must be agreed before UAT execution.
 | HA recovery time | UNKNOWN |
 | Replication completion time | UNKNOWN |
 | Corosync latency | Below 5 ms requirement; final target requires approval |
-| Maximum pool utilization policy | Proposed review threshold: 80% |
+| Maximum pool utilization policy | 75% warning / 80% review trigger / 85% critical, on post-ZFS usable capacity |
 
 Do not replace unknown values with assumptions or generic vendor claims.
 
@@ -1044,6 +1094,8 @@ The target environment must provide monitoring for:
 | Security | Authentication, firewall and relevant system events |
 
 Alert routing must be tested. An alert that is generated but not delivered to an operator is not accepted.
+
+ZFS event notification and scrub cadence must be configured and evidenced: ZED (`zfs-zed`, installed by default) configured in `/etc/zfs/zed.d/zed.rc` with `ZED_EMAIL_ADDR` set to a monitored address (not left as the `root` default), delivery proven by UAT-49; scheduled scrubs on every pool with schedule, duration and error count recorded, and an alert if the last successful scrub is older than the approved cadence. Pool capacity alerting uses the §8.4 thresholds (75% warning / 85% critical).
 
 Operational thresholds must be documented and approved before production migration.
 
@@ -1151,8 +1203,8 @@ At minimum, it must cover:
 12. HA and watchdog checks.
 13. QDevice maintenance considerations.
 14. Node removal.
-15. Proxmox host installation using ZFS-root.
-16. Cluster rejoin.
+15. Proxmox host installation using ZFS-root, including bootloader selection (`proxmox-boot-tool`, systemd-boot or GRUB on ESP), the `zpool upgrade`/GRUB prohibition, ESP synchronisation checks, failed bootable-disk replacement (`sgdisk` partition copy, `zpool replace`, `proxmox-boot-tool format`/`init` or `grub-install`), ARC change procedure (`update-initramfs -u -k all`, reboot, effective-value verification) and kernel pin checks.
+16. Cluster rejoin, including the `/etc/pve` overwrite warning, the no-guests-at-join precondition, and re-application of node-specific storage entries and node restrictions after join.
 17. Host configuration reconstruction.
 18. Data pool import.
 19. Rollback procedures.
@@ -1249,7 +1301,7 @@ Unknown values must remain explicitly unknown until the responsible owner suppli
 
 **Migration planning status:** Draft for technical review.
 
-**Architecture status:** Refer to INFRA-ARCH-PVE-ZFS-001 Rev 0.5.
+**Architecture status:** Refer to INFRA-ARCH-PVE-ZFS-001 Rev 0.6.
 
 **UAT status:** Defined. Execution evidence and acceptance targets remain outstanding.
 
@@ -1265,7 +1317,7 @@ Production migration may proceed only after the architecture decision, discovery
 
 ### Internal project documents
 
-- INFRA-ARCH-PVE-ZFS-001 Rev 0.5, Architecture Feasibility Assessment.
+- INFRA-ARCH-PVE-ZFS-001 Rev 0.6, Architecture Feasibility Assessment.
 - INFRA-OPS-PVE-ZFS-001, Operational Runbooks, to be produced.
 
 ### Official technical references

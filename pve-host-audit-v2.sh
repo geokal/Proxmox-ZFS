@@ -61,7 +61,7 @@ run platform uptime
 if have pve8to9; then run platform pve8to9 --full; fi
 run platform cat /proc/cmdline
 run_sh platform "grep -m1 '^microcode' /proc/cpuinfo || true"
-run_sh platform 'if command -v proxmox-boot-tool >/dev/null 2>&1; then proxmox-boot-tool status; else echo "proxmox-boot-tool not installed"; fi'
+run_sh platform 'if command -v proxmox-boot-tool >/dev/null 2>&1; then proxmox-boot-tool status; echo; proxmox-boot-tool kernel list; else echo "proxmox-boot-tool not installed"; fi'
 if have efibootmgr; then run platform efibootmgr -v; fi
 run platform cat /etc/default/grub
 run_sh platform 'ls -l /boot 2>/dev/null || true'
@@ -92,6 +92,7 @@ run storage cat /etc/pve/storage.cfg
 run storage pvesm status
 run_sh storage 'pvesm status 2>/dev/null | awk "NR>1 && \$3==\"active\" {print \$1}" | while read -r s; do echo "== storage $s =="; pvesm list "$s" 2>/dev/null | head -n 500; echo; done; true'
 run storage lsblk -o NAME,SIZE,TYPE,FSTYPE,MODEL,ROTA,TRAN,PHY-SEC,LOG-SEC,MOUNTPOINT
+run storage lsblk -o NAME,SERIAL,WWN,MODEL,SIZE,TRAN,PHY-SEC,LOG-SEC
 run storage findmnt
 run storage df -hT
 run storage pvs
@@ -104,7 +105,12 @@ run storage zpool list -v
 run_sh storage 'for p in $(zpool list -H -o name 2>/dev/null); do echo "== pool $p =="; zpool get -H ashift,health,autotrim,autoexpand,feature@raidz_expansion "$p" 2>/dev/null; echo; done; true'
 run storage zfs list -o name,used,avail,recordsize,volblocksize,compression,sync
 run_sh storage 'for p in $(zpool list -H -o name 2>/dev/null); do echo "== datasets $p =="; zfs list -r -H -o name,used,avail,recordsize,volblocksize,compression,sync "$p" 2>/dev/null; echo; done; true'
-run_sh storage 'for p in $(zpool list -H -o name 2>/dev/null); do echo "== snapshots $p =="; zfs list -t snapshot -r -H -o name,used,refer,creation "$p" 2>/dev/null; echo; done; true'
+run_sh storage 'for p in $(zpool list -H -o name 2>/dev/null); do echo "== snapshots $p =="; zfs list -t snapshot -r -H -o name,used,refer,creation,origin "$p" 2>/dev/null; echo; done; true'
+run_sh storage 'for p in $(zpool list -H -o name 2>/dev/null); do echo "== pool properties $p =="; zpool get all "$p" 2>/dev/null; echo; echo "== pool history $p =="; zpool history "$p" 2>/dev/null | tail -n 100; echo; done; true'
+run storage zfs get -H encryption,encryptionroot,keylocation,keystatus
+run_sh storage 'for p in $(zpool list -H -o name 2>/dev/null); do echo "== holds $p =="; zfs holds -r "$p" 2>/dev/null; echo; done; true'
+run storage zfs list -o name,used,avail,refer,usedbysnapshots,usedbydataset,usedbychildren,usedbyrefreservation
+run_sh storage 'zpool import 2>/dev/null || true'
 run storage cat /etc/modprobe.d/zfs.conf
 run storage cat /sys/module/zfs/parameters/zfs_arc_max
 run storage cat /sys/module/zfs/parameters/zfs_arc_min
@@ -126,13 +132,24 @@ run hardware dmidecode -t system
 run hardware dmidecode -t memory
 run hardware dmidecode -t bios
 run hardware dmidecode -t processor
+run_sh hardware 'dmidecode -t 9 2>/dev/null || true'
+for tool in storcli64 perccli64 megacli sas2ircu; do
+  if have "$tool"; then
+    case "$tool" in
+      storcli64|perccli64) run hardware "$tool" show ;;
+      megacli) run hardware "$tool" -AdpAllInfo -aALL ;;
+      sas2ircu) run_sh hardware 'for i in 0 1 2 3; do sas2ircu "$i" DISPLAY 2>/dev/null && break; done; true' ;;
+    esac
+  fi
+done
 if have lsusb; then run hardware lsusb; fi
 if have ethtool; then
   run_sh hardware 'for d in /sys/class/net/*; do n=$(basename "$d"); [ -e "$d/device" ] || continue; echo "== $n =="; ethtool -i "$n" 2>/dev/null; ethtool "$n" 2>/dev/null | grep -E "Speed:|Duplex:|Link detected:|Auto-negotiation:|Supported link modes:"; echo; done; true'
 fi
 if have nvme; then run hardware nvme list; fi
 run hardware smartctl --scan-open
-run_sh smart 'lsblk -dpno NAME,TYPE 2>/dev/null | while read -r dev type; do [ "$type" = "disk" ] || continue; case "$dev" in /dev/sd*|/dev/nvme*|/dev/vd*|/dev/hd*) ;; *) continue ;; esac; echo "== $dev =="; smartctl -x "$dev"; echo "[exit $?]"; echo; done'
+run_sh smart 'lsblk -dpno NAME,TYPE 2>/dev/null | while read -r dev type; do [ "$type" = "disk" ] || continue; case "$dev" in /dev/sd*|/dev/nvme*|/dev/vd*|/dev/hd*) ;; *) continue ;; esac; echo "== $dev =="; timeout 30 smartctl -x "$dev"; echo "[exit $?]"; echo; done'
+run_sh smart 'smartctl --scan-open 2>/dev/null | grep -i megaraid | while read -r dev dash dtype rest; do echo "== $dev -d $dtype (behind RAID controller) =="; timeout 30 smartctl -x -d "$dtype" "$dev"; echo "[exit $?]"; echo; done; true'
 run hardware systemctl status smartd --no-pager -l
 run_sh hardware 'cat /etc/smartd.conf 2>/dev/null || true'
 
@@ -180,15 +197,21 @@ if have proxmox-backup-client; then run backup proxmox-backup-client --version; 
 
 # 9. Security configuration, certificates, notifications
 run security pve-firewall status
-run_sh security 'for f in /etc/pve/firewall/cluster.fw /etc/pve/nodes/$NODE/host.fw; do [ -f "$f" ] && { echo "== $f =="; cat "$f"; echo; }; done; true'
+run security systemctl status proxmox-firewall --no-pager -l
+run_sh security 'for f in /etc/pve/firewall/*.fw /etc/pve/nodes/$NODE/host.fw; do [ -f "$f" ] && { echo "== $f =="; cat "$f"; echo; }; done; true'
 if have iptables-save; then run security iptables-save; fi
 if have nft; then run security nft list ruleset; fi
-run_sh security 'journalctl -u pve-firewall -n 200 --no-pager 2>/dev/null || true'
+run_sh security 'journalctl -u pve-firewall -u proxmox-firewall -n 200 --no-pager 2>/dev/null || true'
 if have openssl; then
   run_sh security 'for f in /etc/pve/local/pve-ssl.pem /etc/pve/pve-root-ca.pem; do [ -f "$f" ] && { echo "== $f =="; openssl x509 -noout -subject -issuer -dates -in "$f"; echo; }; done; true'
 fi
 run security cat /etc/pve/notifications.cfg
 run security ss -lntup
+
+# 9b. Running/enabled services and scheduled-task inventory (names only)
+run services systemctl list-units --type=service --state=running --no-pager
+run services systemctl list-unit-files --type=service --state=enabled --no-pager
+run_sh services 'ls -la /etc/cron.d /etc/cron.daily /etc/cron.hourly /etc/cron.weekly /etc/cron.monthly 2>/dev/null; ls -l /etc/crontab 2>/dev/null; systemctl list-timers --all --no-pager 2>/dev/null; true'
 
 # 10. Recent errors and failed units
 run errors journalctl -p err --since "30 days ago" --no-pager -n 500
